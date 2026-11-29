@@ -8,7 +8,7 @@ const aiPaths={
    'Chỉ đọc kết quả đã lưu; không chạy lại model/agent, không ghi database. Ghi rõ kỳ model và kỳ bằng chứng bổ sung nếu khác nhau. Dùng mẫu A4 đen trắng gồm thông tin nhân sự, hai cột tín hiệu và dẫn chứng, bảng chính sách và chữ ký. Giữ toàn bộ policy đã gợi ý, dẫn chứng tiêu biểu và nội dung HR cần xác minh. Không xuất điểm cảnh báo, mức đánh giá hoặc phiên bản model. Tự sang trang khi cần và in phần chữ ký ở cuối báo cáo.',
    {parameters:[{in:'path',name:'id',required:true,schema:{type:'integer',minimum:1}}],responses:{
      200:{description:'File PDF đính kèm, tên ERIS-{mã nhân viên}.pdf, hoặc ERIS-analysis-{id}.pdf khi thiếu mã. Cache-Control: no-store, private.',content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
-     400:{description:'ID hoặc query không hợp lệ.'},401:{description:'Chưa đăng nhập.'},403:{description:'Chỉ HR ACTIVE được phép xuất.'},404:{description:'Không tìm thấy kết quả đã lưu.'},409:{description:'Kết quả cũ thiếu thông tin nhân viên.'},422:{description:'Nội dung vượt giới hạn dung lượng xuất PDF.'}
+     400:{description:'ID hoặc query không hợp lệ.'},401:{description:'Chưa đăng nhập.'},403:{description:'Chỉ HR ACTIVE được phép xuất.'},404:{description:'Không tìm thấy kết quả đã lưu.'},409:{description:'Kết quả cũ thiếu thông tin nhân viên.'},422:{description:'Nội dung vượt giới hạn dung lượng xuất PDF.'},503:{description:'Máy chủ thiếu font Regular/Bold có thể đọc để xuất PDF.'}
    }})},
  ...aiInputPaths({op,params,content}),
  '/api/ai/employees/{employeeId}/demo-data':{get:op('Dữ liệu giả lập một năm cho EMP013','HR-only. Tạo dữ liệu trong bộ nhớ; không ghi DB hoặc sửa snapshot. Trả đủ 12 feature, chấm công tổng hợp tháng và khảo sát mẫu.',{parameters:params})},

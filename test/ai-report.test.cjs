@@ -46,6 +46,19 @@ test('short reports remain one page and long policies continue across A4 pages',
   await assert.rejects(renderAnalysisPdf(large), e => e.statusCode === 422);
 });
 
+test('missing or unreadable deployment fonts give an actionable response', async t => {
+  const fs = require('node:fs');
+  const original = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => {
+    if (typeof file === 'string' && /\.ttf$/i.test(file)) {
+      throw Object.assign(new Error('Font not readable'), { code: 'EACCES' });
+    }
+    return original(file, ...args);
+  });
+  await assert.rejects(renderAnalysisPdf(fixture()), error =>
+    error.statusCode === 503 && error.message.includes('backend/assets/fonts'));
+});
+
 test('no policy and unknown legacy periods are represented honestly', async () => {
   const result = fixture(0);
   result.preview.period = null;

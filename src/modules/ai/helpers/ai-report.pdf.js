@@ -1,5 +1,5 @@
 const path = require('node:path');
-const { existsSync } = require('node:fs');
+const fs = require('node:fs');
 const PDFDocument = require('pdfkit');
 const { AppError } = require('../../../common/errors/app-error');
 
@@ -125,10 +125,23 @@ function registerReportFonts(doc) {
     ['/usr/share/fonts/truetype/msttcorefonts/Arial.ttf', '/usr/share/fonts/truetype/msttcorefonts/Arial_Bold.ttf'],
     ['/usr/share/fonts/truetype/msttcorefonts/arial.ttf', '/usr/share/fonts/truetype/msttcorefonts/arialbd.ttf'],
     [path.join(fontRoot, 'NotoSans-Regular.ttf'), path.join(fontRoot, 'NotoSans-Bold.ttf')],
+    ['/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf', '/usr/share/fonts/truetype/noto/NotoSans-Bold.ttf'],
+    ['/usr/share/fonts/truetype/liberation2/LiberationSans-Regular.ttf', '/usr/share/fonts/truetype/liberation2/LiberationSans-Bold.ttf'],
+    ['/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf', '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf'],
   ];
-  const [regular, bold] = pairs.find(pair => pair.every(file => file && existsSync(file)));
-  doc.registerFont('Regular', regular);
-  doc.registerFont('Bold', bold);
+  for (const [regularPath, boldPath] of pairs) {
+    if (!regularPath || !boldPath) continue;
+    try {
+      const regular = fs.readFileSync(regularPath);
+      const bold = fs.readFileSync(boldPath);
+      doc.registerFont('Regular', regular);
+      doc.registerFont('Bold', bold);
+      return;
+    } catch (error) {
+      if (!['ENOENT', 'EACCES', 'EPERM', 'ENOTDIR', 'EISDIR'].includes(error.code)) throw error;
+    }
+  }
+  throw new AppError(503, 'Máy chủ thiếu cặp font Regular/Bold để xuất PDF. Kiểm tra backend/assets/fonts hoặc cấu hình ERIS_PDF_ARIAL_REGULAR và ERIS_PDF_ARIAL_BOLD.');
 }
 
 async function renderAnalysisPdf(result) {
