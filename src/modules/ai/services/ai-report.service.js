@@ -8,7 +8,8 @@ class AiReportService {
     const buffer = await renderAnalysisPdf(result);
     // Recheck access after rendering; this endpoint never calls a model or writes data.
     await this.repository.assertHr(actorId);
-    return { buffer, filename: `ERIS-analysis-${resultId}.pdf` };
+    const code = String(result.preview?.employee?.employeeCode || result.reportEmployee?.employeeCode || '').replace(/[^A-Za-z0-9_-]/g, '');
+    return { buffer, filename: code ? `ERIS-${code}.pdf` : `ERIS-analysis-${resultId}.pdf` };
   }
 }
 

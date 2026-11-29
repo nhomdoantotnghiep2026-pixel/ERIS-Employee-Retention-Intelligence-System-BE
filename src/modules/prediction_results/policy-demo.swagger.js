@@ -26,4 +26,15 @@ policyDemoPaths['/api/retention-policies'].post={
  }}}}},
  responses:{201:{description:'Đã tạo; trả {data:{id,code,name,description,status,createdAt,updatedAt}} và Location trỏ đến API chi tiết. id bigint dạng chuỗi.',headers:{Location:{schema:{type:'string'}}}},400:responses[400],401:responses[401],403:responses[403],409:{description:'Mã policy đã tồn tại; không tự ghi đè hoặc kích hoạt lại.'}}
 };
+policyDemoPaths['/api/retention-policies/{id}'].delete = {
+  tags: ['Retention policies'],
+  summary: 'HR xóa chính sách giữ chân chưa có đề xuất tham chiếu',
+  security,
+  parameters: parameter(),
+  responses: {
+    204: { description: 'Đã xóa và ghi nhật ký thao tác.' },
+    400: responses[400], 401: responses[401], 403: responses[403], 404: responses[404],
+    409: { description: 'Chính sách đã có đề xuất tham chiếu.' }
+  }
+};
 module.exports = { policyDemoPaths };

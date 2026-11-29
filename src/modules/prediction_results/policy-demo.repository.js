@@ -41,6 +41,34 @@ class PolicyDemoRepository {
       throw error;
     } finally {client.release();}
   }
+  async deletePolicy(actorId, id) {
+    const client = await this.pool.connect();
+    const inUse = () => new AppError(409, 'Chính sách đã được dùng trong đề xuất và không thể xóa.');
+    try {
+      await client.query('BEGIN');
+      await this.assertHr(client, actorId, true);
+      const { rows: [policy] } = await client.query(
+        `SELECT ${policyColumns} FROM retention_policies WHERE id=$1 FOR UPDATE`, [id]
+      );
+      if (!policy) throw new AppError(404, 'Không tìm thấy chính sách.');
+      const { rows: references } = await client.query(
+        'SELECT 1 FROM policy_recommendations WHERE policy_id=$1 LIMIT 1', [id]
+      );
+      if (references.length) throw inUse();
+      await client.query('DELETE FROM retention_policies WHERE id=$1', [id]);
+      await writeAudit(client, {
+        actorId, entityType: 'retention_policies', entityId: policy.id, action: 'DELETE', oldValue: policy
+      });
+      await client.query('COMMIT');
+    } catch (error) {
+      await client.query('ROLLBACK');
+      if (error.code === '23503') throw inUse();
+      throw error;
+    } finally {
+      client.release();
+    }
+  }
+
   async createDemo(actorId,employeeIds) {
     const client=await this.pool.connect();
     try {

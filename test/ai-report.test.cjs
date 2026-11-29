@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { renderAnalysisPdf, reportBlocks } = require('../src/modules/ai/helpers/ai-report.pdf');
+const { renderAnalysisPdf, reportData } = require('../src/modules/ai/helpers/ai-report.pdf');
 const { AiReportService } = require('../src/modules/ai/services/ai-report.service');
 const { AiController } = require('../src/modules/ai/ai.controller');
 
@@ -20,13 +20,16 @@ function fixture(count = 2) {
   };
 }
 
-test('report includes exact periods and all suggested policies; omits score, threshold, version and footer', () => {
-  const blocks = reportBlocks(fixture(3));
-  const content = blocks.map(b => b.text).join('\n');
-  assert.equal(blocks.filter(b => b.kind === 'policy').length, 3);
+test('report includes exact periods and all suggested policies; omits score, threshold and version', () => {
+  const report = reportData(fixture(3));
+  const content = JSON.stringify(report);
+  assert.equal(report.policies.length, 3);
+  assert.equal(report.quotes.length, 1);
+  assert.equal(report.signals[0][0].title, 'Giờ làm bình quân/tuần');
+  assert.equal(report.signals[1][0].title, 'Điểm hài lòng');
   assert.match(content, /28\/11\/2025.*27\/11\/2026/);
   assert.match(content, /01\/08\/2026.*27\/11\/2026/);
-  assert.match(content, /HR cần xác minh/);
+  assert.match(report.policies[0].verification, /HR trao đổi với quản lý/);
   assert.match(content, /Khảo sát trải nghiệm công việc/);
   assert.doesNotMatch(content, /0\.95|HIGH|PRIVATE_MODEL_VERSION|ngưỡng|phiên bản|giới hạn truy cập/i);
 });
@@ -44,7 +47,7 @@ test('no policy and unknown legacy periods are represented honestly', async () =
   result.preview.period = null;
   result.policyAnalysis.selection = null;
   result.policyAnalysis.noRecommendationReason = 'Chưa đủ bằng chứng.';
-  const content = reportBlocks(result).map(b => b.text).join('\n');
+  const content = JSON.stringify(reportData(result));
   assert.match(content, /Chưa ghi nhận kỳ dữ liệu/);
   assert.match(content, /Chưa đủ bằng chứng/);
   assert.equal((await renderAnalysisPdf(result)).subarray(0,5).toString(), '%PDF-');
@@ -54,7 +57,7 @@ test('export propagates authorization failures, rechecks HR and never runs analy
   let checked = 0;
   const service = new AiReportService({ report: async (actor,id) => { assert.equal(actor,1); assert.equal(id,100); return fixture(); }, assertHr: async () => { checked++; } });
   const file = await service.export(1,100);
-  assert.equal(file.filename, 'ERIS-analysis-100.pdf'); assert.equal(checked,1);
+  assert.equal(file.filename, 'ERIS-EMP021.pdf'); assert.equal(checked,1);
   const denied = new AiReportService({ report: async () => { const e = Error('Forbidden'); e.statusCode=403; throw e; } });
   await assert.rejects(denied.export(2,100), e => e.statusCode===403);
 });
@@ -70,7 +73,7 @@ test('PDF controller validates IDs, rejects extra query, and returns binary atta
   const res={set:(key,value)=>{headers[key]=value;},send:value=>{body=value;}};
   await controller.exportPdf({params:{id:'100'},query:{},auth:{userId:1}},res,e=>{throw e;});
   assert.equal(headers['Content-Type'],'application/pdf');
-  assert.equal(headers['Content-Disposition'],'attachment; filename="ERIS-analysis-100.pdf"');
+  assert.equal(headers['Content-Disposition'],'attachment; filename="ERIS-EMP021.pdf"');
   assert.ok(Buffer.isBuffer(body));
 });
 

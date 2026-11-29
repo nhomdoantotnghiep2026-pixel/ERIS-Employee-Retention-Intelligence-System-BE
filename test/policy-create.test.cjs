@@ -16,7 +16,7 @@ test('recommendations read target factors from the recommendation record', async
 
 const valid=()=>({code:'RETENTION_WORKLOAD_REVIEW',name:'Rà soát khối lượng công việc',description:'HR trao đổi về phân bổ nhiệm vụ.\nKiểm tra lại sau 30 ngày.'});
 function fixture(){
- const state={policies:[],audit:[],queries:[],released:0,failAudit:false,uniqueError:false};let snapshot;
+ const state={policies:[],audit:[],queries:[],released:0,failAudit:false,uniqueError:false,references:[]};let snapshot;
  const db={release(){state.released++;},async query(sql,args=[]){
   state.queries.push({sql,args});assert(!/CREATE TABLE|ALTER TABLE|CREATE TEMP/.test(sql));
   if(sql==='BEGIN'){snapshot=structuredClone({policies:state.policies,audit:state.audit});return {rows:[]};}
@@ -27,7 +27,11 @@ function fixture(){
    if(state.uniqueError)throw Object.assign(new Error('duplicate code'),{code:'23505',constraint:'retention_policies_code_key'});
    const row={id:String(9007199254740993n+BigInt(state.policies.length)),code:args[0],name:args[1],description:args[2],status:args[3],createdAt:'2026-11-19T09:00:00+07:00',updatedAt:'2026-11-19T09:00:00+07:00'};state.policies.push(row);return {rows:[row]};
   }
-  if(sql.startsWith('INSERT INTO audit_logs')){if(state.failAudit)throw new Error('audit unavailable');state.audit.push({actor:args[0],entity:args[1],id:args[2],action:args[3],old:args[4],value:JSON.parse(args[5])});return {rows:[]};}
+  if(sql.startsWith('SELECT 1 FROM policy_recommendations'))return {rows:state.references.filter(id=>id===args[0])};
+  if(sql.startsWith('DELETE FROM retention_policies')){
+   state.policies=state.policies.filter(p=>p.id!==args[0]);return {rows:[]};
+  }
+  if(sql.startsWith('INSERT INTO audit_logs')){if(state.failAudit)throw new Error('audit unavailable');state.audit.push({actor:args[0],entity:args[1],id:args[2],action:args[3],old:JSON.parse(args[4]),value:JSON.parse(args[5])});return {rows:[]};}
   if(sql.includes('FROM retention_policies'))return {rows:args.length?state.policies.filter(p=>p.id===args[0]):state.policies};
   return {rows:[]};
  }};
@@ -73,8 +77,38 @@ test('POST contract: 201/Location, authorization, validation, duplicates and GET
   const response=await post(valid()),body=await response.json();assert.equal(response.status,201);assert.equal(response.headers.get('Location'),'/api/retention-policies/'+body.data.id);assert.equal(body.data.status,'ACTIVE');assert.equal((await post(valid())).status,409);
   const listed=await (await fetch(url,{headers:{Authorization:'1'}})).json();assert.equal(listed.data[0].id,body.data.id);assert.equal(state.policies.length,1);
   assert.equal((await (await fetch(response.headers.get('Location').replace('/api/retention-policies',url),{headers:{Authorization:'1'}})).json()).data.code,valid().code);
+  const remove=(id,auth='1')=>fetch(url+'/'+id,{method:'DELETE',headers:auth?{Authorization:auth}:{}});
+  assert.equal((await remove(body.data.id,'')).status,401);
+  assert.equal((await remove(body.data.id,'2')).status,403);
+  assert.equal((await remove('invalid')).status,400);
+  state.references.push(body.data.id);
+  assert.equal((await remove(body.data.id)).status,409);
+  state.references.length=0;
+  assert.equal((await remove(body.data.id)).status,204);
+  assert.equal((await remove(body.data.id)).status,404);
  }finally{await new Promise(resolve=>server.close(resolve));}
 });
 test('Swagger documents create without losing existing policy GET routes',()=>{
  const {policyDemoPaths}=require('../src/modules/prediction_results/policy-demo.swagger'),p=policyDemoPaths['/api/retention-policies'];assert(p.get);assert(p.post.responses[201]);assert(p.post.responses[409]);assert(policyDemoPaths['/api/retention-policies/{id}'].get);const schema=p.post.requestBody.content['application/json'].schema;assert.deepEqual(schema.required,['code','name','description']);assert.equal(schema.additionalProperties,false);assert.equal(schema.properties.targetFactor,undefined);
+});
+
+test('delete checks HR, locks the policy, and audits only a successful removal', async () => {
+ const {repo,state}=fixture();
+ const {data:policy}=await repo.createPolicy(1,valid());
+ await assert.rejects(repo.deletePolicy(2,policy.id),error=>error.statusCode===403);
+ await assert.rejects(repo.deletePolicy(1,'99'),error=>error.statusCode===404);
+ state.references.push(policy.id);
+ await assert.rejects(repo.deletePolicy(1,policy.id),error=>error.statusCode===409);
+ assert.equal(state.policies.length,1);
+ assert.equal(state.audit.length,1);
+ state.references.length=0;
+ state.failAudit=true;
+ await assert.rejects(repo.deletePolicy(1,policy.id),/audit unavailable/);
+ assert.equal(state.policies.length,1);
+ state.failAudit=false;
+ await repo.deletePolicy(1,policy.id);
+ assert.equal(state.policies.length,0);
+ assert.deepEqual(state.audit.at(-1),{actor:1,entity:'retention_policies',id:policy.id,action:'DELETE',old:policy,value:null});
+ const deletion=state.queries.map(query=>query.sql).slice(-7);
+ assert(deletion.findIndex(sql=>sql.includes('FOR UPDATE')) < deletion.findIndex(sql=>sql.includes('FROM policy_recommendations')));
 });

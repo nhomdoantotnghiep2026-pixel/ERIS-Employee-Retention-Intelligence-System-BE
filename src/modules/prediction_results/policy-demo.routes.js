@@ -16,6 +16,14 @@ function createPolicyDemoRouter({repository,authenticate}) {
   });
   router.get('/retention-policies',read(req=>repository.policies(req.auth.userId)));
   router.get('/retention-policies/:id',read(req=>repository.policies(req.auth.userId,validatePolicyId(req.params.id))));
+  router.delete('/retention-policies/:id', async (req, res, next) => {
+    try {
+      await repository.deletePolicy(req.auth.userId, validatePolicyId(req.params.id));
+      res.status(204).end();
+    } catch (error) {
+      next(error);
+    }
+  });
   router.get('/policy-recommendations',read(req=>repository.recommendations(req.auth.userId)));
   router.get('/policy-recommendations/:id',read(req=>repository.recommendations(req.auth.userId,validatePolicyId(req.params.id))));
   return router;
