@@ -64,6 +64,50 @@ class SurveysService {
     )
   }
 
+
+  listInvitationCandidates({ actorId, surveyId = null, query }) {
+    return this.run(actorId, ["HR"], async repository => {
+      if (surveyId !== null) await this.requireSurvey(repository, surveyId)
+      return repository.findInvitationCandidates(query, surveyId)
+    })
+  }
+
+  getInvitations({ actorId, surveyId }) {
+    return this.run(actorId, ["HR"], async repository => {
+      const survey = await this.requireSurvey(repository, surveyId)
+      const items = await repository.findInvitations(surveyId)
+      return { surveyId, status: survey.status, invitedCount: items.length, items }
+    })
+  }
+
+  async saveInvitations(repository, actorId, surveyId, audience) {
+    const before = await this.requireSurvey(repository, surveyId, true)
+    this.assertDraft(before)
+    const previous = await repository.findInvitations(surveyId)
+    if (previous.some(row => row.submittedAt) || await repository.hasInvitationAnswers(surveyId))
+      throw new AppError(409, "Draft already contains answers; invitations cannot be replaced.")
+    let employeeIds
+    if (audience.mode === "SELECTED") {
+      employeeIds = await repository.findEligibleInvitationIds({}, audience.employeeIds)
+      if (employeeIds.length !== audience.employeeIds.length) {
+        const found = new Set(employeeIds)
+        throw new AppError(400, "Employees are missing or not eligible: " + audience.employeeIds.filter(id => !found.has(id)).join(", "))
+      }
+    } else {
+      const excluded = new Set(audience.excludedEmployeeIds)
+      employeeIds = (await repository.findEligibleInvitationIds(audience.filters)).filter(id => !excluded.has(id))
+    }
+    if (!employeeIds.length) throw new AppError(400, "Choose at least one eligible employee.")
+    await repository.replaceInvitations(surveyId, employeeIds)
+    await repository.audit(actorId, surveyId, "UPDATE", { employeeIds: previous.map(row => row.employeeId) },
+      { employeeIds, mode: audience.mode, ...(audience.mode === "ALL" ? { filters: audience.filters, excludedEmployeeIds: audience.excludedEmployeeIds } : {}) })
+    return { surveyId, invitedCount: employeeIds.length, employeeIds }
+  }
+
+  updateInvitations({ actorId, surveyId, audience }) {
+    return this.run(actorId, ["HR"], repository => this.saveInvitations(repository, actorId, surveyId, audience))
+  }
+
   listCategories(actorId) {
     return this.run(actorId, ["HR"], (repository) =>
       repository.findCategoryCatalog(),
@@ -148,8 +192,9 @@ class SurveysService {
           "A category without default questions must include at least one custom or bank question.",
         )
 
+      if (survey.audience) await this.saveInvitations(repository, actorId, id, survey.audience)
       await repository.audit(actorId, id, "CREATE", null, saved)
-      return saved
+      return survey.audience ? { ...saved, ...await repository.findResponseCounts(id) } : saved
     })
   }
 
@@ -159,6 +204,9 @@ class SurveysService {
 
       if (actor.role === "EMPLOYEE" && !isOpen(survey))
         throw new AppError(409, "Survey is not open.")
+
+      if (actor.role === "EMPLOYEE" && !await repository.findAssignedResponse(surveyId, actor.employeeId))
+        throw new AppError(403, "Employee is not invited to this survey.")
 
       const counts =
         actor.role === "HR" ? await repository.findResponseCounts(surveyId) : {}
@@ -312,8 +360,22 @@ class SurveysService {
             })
         }
 
+        const invitations = await repository.findInvitations(surveyId)
+        if (invitations.some(row => row.submittedAt) || await repository.hasInvitationAnswers(surveyId))
+          throw new AppError(409, "Draft already contains answers; review before publishing.")
+        if (invitations.length) {
+          if (new Set(invitations.map(row => row.employeeId)).size !== invitations.length)
+            throw new AppError(409, "Duplicate invitations must be reviewed before publishing.")
+          const eligible = await repository.findEligibleInvitationIds({}, invitations.map(row => row.employeeId))
+          if (eligible.length !== invitations.length)
+            throw new AppError(409, "Some invitees are no longer eligible. Review the draft invitations before publishing.")
+        } else {
+          // Backward compatibility for clients that publish without choosing an audience.
+          await repository.inviteActiveEmployees(surveyId)
+        }
+        const counts = await repository.findResponseCounts(surveyId)
+        if (!counts.invitedCount) throw new AppError(409, "No eligible employees to invite.")
         await repository.updateStatus(surveyId, "ACTIVE")
-        await repository.inviteActiveEmployees(surveyId)
       }
 
       const after = await this.requireSurvey(repository, surveyId)

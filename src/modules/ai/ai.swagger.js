@@ -4,6 +4,12 @@ const op=(summary,description,extra={})=>({tags:['AI Demo'],summary,description,
 const content=schema=>({required:false,content:{'application/json':{schema}}});
 const predictSchema={type:'object',additionalProperties:false,required:['snapshotId'],properties:{snapshotId:{type:'integer',minimum:1,example:3,description:'ID đã lưu trong ai_input, phải thuộc đúng employeeId.'},save:{type:'boolean',default:false,description:'true: lưu kết quả, 12 giá trị SHAP và audit trong cùng transaction, dùng lại snapshot đã chọn.'}}};
 const aiPaths={
+ '/api/ai/results/{id}/pdf':{get:op('Xuất phiếu phân tích một nhân viên dạng PDF một trang (HR)',
+   'Chỉ đọc kết quả đã lưu; không chạy lại model/agent, không ghi database. Ghi rõ kỳ model và kỳ bằng chứng bổ sung nếu khác nhau. Giữ toàn bộ policy đã gợi ý, dẫn chứng tiêu biểu và nội dung HR cần xác minh. Không xuất điểm cảnh báo, mức đánh giá, phiên bản model hoặc ghi chú cuối trang. Nếu không vừa một trang A4 ở cỡ chữ dễ đọc, trả 422 thay vì cắt nội dung.',
+   {parameters:[{in:'path',name:'id',required:true,schema:{type:'integer',minimum:1}}],responses:{
+     200:{description:'File PDF đính kèm, tên ERIS-analysis-{id}.pdf. Cache-Control: no-store, private.',content:{'application/pdf':{schema:{type:'string',format:'binary'}}}},
+     400:{description:'ID hoặc query không hợp lệ.'},401:{description:'Chưa đăng nhập.'},403:{description:'Chỉ HR ACTIVE được phép xuất.'},404:{description:'Không tìm thấy kết quả đã lưu.'},409:{description:'Kết quả cũ thiếu thông tin nhân viên.'},422:{description:'Nội dung không vừa một trang; không cắt bớt policy.'}
+   }})},
  ...aiInputPaths({op,params,content}),
  '/api/ai/employees/{employeeId}/demo-data':{get:op('Dữ liệu giả lập một năm cho EMP013','HR-only. Tạo dữ liệu trong bộ nhớ; không ghi DB hoặc sửa snapshot. Trả đủ 12 feature, chấm công tổng hợp tháng và khảo sát mẫu.',{parameters:params})},
  '/api/ai/employees/{employeeId}/analyze-demo':{post:op('Test model thật và Ollama với dữ liệu giả lập EMP013','Không cho save hoặc truyền feature từ client. Kết quả luôn synthetic=true, saved=false. Dùng policy ACTIVE thật; không tự áp dụng.',{parameters:params,requestBody:content({type:'object',additionalProperties:false,required:['confirmExternalData'],properties:{confirmExternalData:{type:'boolean',enum:[true]}}})})},

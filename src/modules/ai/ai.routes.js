@@ -24,6 +24,7 @@ function createAiRouter({service,repository,authenticate,aiController: injectedC
   router.post('/predict-batch',aiController.batch);
   router.post('/results/:id/policy-recommendations',aiController.recommendPolicies);
   router.get('/results/:id',aiController.result);
+  router.get('/results/:id/pdf',aiController.exportPdf);
   return router;
 }
 module.exports={createAiRouter};

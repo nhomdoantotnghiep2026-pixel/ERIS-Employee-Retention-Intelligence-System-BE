@@ -48,11 +48,35 @@ const question = {
   },
 }
 
+const invitationFilterProperties = {
+  search: { type: "string", minLength: 1, maxLength: 150, description: "Search employee code, full name or email; case insensitive, literal wildcards." },
+  departmentId: { type: "integer", minimum: 1 },
+  positionId: { type: "integer", minimum: 1 },
+  employmentType: { type: "string", enum: ["FULL_TIME", "PART_TIME", "CONTRACT"] },
+}
+const invitationFilters = { type: "object", additionalProperties: false, properties: invitationFilterProperties }
+const invitationIds = { type: "array", maxItems: 10000, uniqueItems: true, items: { type: "integer", minimum: 1 } }
+const audience = { oneOf: [
+  { type: "object", additionalProperties: false, required: ["mode", "employeeIds"], properties: {
+    mode: { type: "string", enum: ["SELECTED"] }, employeeIds: { ...invitationIds, minItems: 1 },
+  } },
+  { type: "object", additionalProperties: false, required: ["mode"], properties: {
+    mode: { type: "string", enum: ["ALL"] }, filters: invitationFilters,
+    excludedEmployeeIds: invitationIds,
+  } },
+] }
+const invitationQuery = [
+  ...Object.entries(invitationFilterProperties).map(([name, schema]) => ({ in: "query", name, schema })),
+  { in: "query", name: "limit", schema: { type: "integer", minimum: 1, maximum: 200, default: 25 } },
+  { in: "query", name: "offset", schema: { type: "integer", minimum: 0, maximum: 1000000, default: 0 } },
+]
+
 const survey = {
   type: "object",
   additionalProperties: false,
   required: ["title", "categoryIds"],
   properties: {
+    audience,
     title: string,
     description: string,
     questions: {
@@ -91,6 +115,20 @@ const param = (name) => ({
 const id = [param("id")]
 
 const surveysPaths = {
+  "/api/surveys/invitation-candidates": {
+    get: { ...op("HR: paginated eligible employees before creating a draft", null, invitationQuery),
+      description: "Returns {data:{items,total,limit,offset}}. Requires an ACTIVE profile and ACTIVE EMPLOYEE account; excludes HR/Admin. Search/filter is not restricted to the displayed page." },
+  },
+  "/api/surveys/{id}/invitation-candidates": {
+    get: { ...op("HR: filter eligible employees and mark saved invitees", null, [...id,...invitationQuery]),
+      description: "Items contain employeeId, employeeCode, fullName, email, departmentId/Name, positionId/Name, employmentType and isInvited." },
+  },
+  "/api/surveys/{id}/invitations": {
+    get: { ...op("HR: view saved audience including current eligibility", null, id),
+      description: "Returns {data:{surveyId,status,invitedCount,items}}. Items include eligible and submittedAt; these are invitations, not only submitted participants." },
+    put: { ...op("HR: replace the DRAFT audience atomically", audience, id),
+      description: "SELECTED uses explicit employeeIds. ALL selects every eligible employee matching filters across ALL pages, minus excludedEmployeeIds; omit filters to invite everyone. Requires a nonempty result. Stores a fixed employee list in survey_responses, sends no email. Frozen after publishing. Returns {data:{surveyId,invitedCount,employeeIds}}." },
+  },
   "/api/surveys": {
     get: op("HR: list surveys"),
     post: op("HR: create draft", survey),
@@ -107,7 +145,7 @@ const surveysPaths = {
 
   "/api/surveys/{id}": {
     get: op("Survey detail", null, id),
-    patch: op("HR: update draft metadata", { ...survey, required: [] }, id),
+    patch: op("HR: update draft metadata", { type: "object", additionalProperties: false, properties: Object.fromEntries(["title","description","startDate","endDate"].map(key => [key,survey.properties[key]])) }, id),
   },
 
   "/api/surveys/{id}/questions": {
@@ -124,7 +162,7 @@ const surveysPaths = {
 
   "/api/surveys/{id}/publish": {
     post: op(
-      "HR: freeze content and snapshot ACTIVE EMPLOYEE invitees",
+      "HR: publish with saved audience; no saved audience defaults to all eligible EMPLOYEE accounts",
       null,
       id,
     ),

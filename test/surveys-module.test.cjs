@@ -197,6 +197,15 @@ function fixture() {
       state.audits.push({ actorId, id, action: "SUBMIT", data })
     },
 
+    async findInvitations(id) {
+      return state.responses.filter(r => r.surveyId === id).map(r => ({ ...r, eligible: true }))
+    },
+    async hasInvitationAnswers(id) {
+      return state.answers.some(a => state.responses.some(r => r.surveyId === id && r.responseId === a.responseId))
+    },
+    async findEligibleInvitationIds(filters = {}, ids = null) {
+      return [10,11].filter(id => ids === null || ids.includes(id))
+    },
     async inviteActiveEmployees(id) {
       for (const employeeId of [10, 11])
         state.responses.push({
