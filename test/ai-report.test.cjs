@@ -34,11 +34,15 @@ test('report includes exact periods and all suggested policies; omits score, thr
   assert.doesNotMatch(content, /0\.95|HIGH|PRIVATE_MODEL_VERSION|ngưỡng|phiên bản|giới hạn truy cập/i);
 });
 
-test('renderer emits a PDF and refuses oversized content instead of dropping policies', async () => {
+test('short reports remain one page and long policies continue across A4 pages', async () => {
   const pdf = await renderAnalysisPdf(fixture(2));
+  const pages = buffer => (buffer.toString('latin1').match(/\/Type \/Page\b/g) || []).length;
   assert.equal(pdf.subarray(0, 5).toString(), '%PDF-');
+  assert.equal(pages(pdf), 1);
   const large = fixture(3);
   large.policyAnalysis.recommendations[0].reason = 'Dữ liệu rất dài. '.repeat(1000);
+  assert.ok(pages(await renderAnalysisPdf(large)) > 1);
+  large.policyAnalysis.recommendations[0].reason = 'Dữ liệu rất dài. '.repeat(10000);
   await assert.rejects(renderAnalysisPdf(large), e => e.statusCode === 422);
 });
 

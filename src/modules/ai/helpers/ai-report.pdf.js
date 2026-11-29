@@ -133,7 +133,7 @@ function registerReportFonts(doc) {
 
 async function renderAnalysisPdf(result) {
   const report = reportData(result);
-  if (JSON.stringify(report).length > 100000) throw new AppError(422, 'Nội dung báo cáo quá dài để xuất một trang A4.');
+  if (JSON.stringify(report).length > 100000) throw new AppError(422, 'Nội dung báo cáo vượt giới hạn xuất PDF.');
   const doc = new PDFDocument({ size: 'A4', margin: 0, bufferPages: true, info: {
     Title: 'Phiếu phân tích nhân sự & đề xuất hỗ trợ', Author: 'ERIS'
   } });
@@ -149,7 +149,9 @@ async function renderAnalysisPdf(result) {
   const half = width / 2;
   const black = '#000000';
 
-  function layout(base, draw) {
+  const pageBottom = doc.page.height - 36;
+
+  function layout(base, draw, paginate = false) {
     const gap = base >= 9.5 ? 1.6 : 0.85;
     const padding = base >= 9.5 ? 7.5 : 5;
     const line = (x1, y1, x2, y2, stroke = 0.65) => {
@@ -158,11 +160,11 @@ async function renderAnalysisPdf(result) {
     const rectangle = (x, y, w, h) => {
       if (draw) doc.rect(x, y, w, h).strokeColor(black).lineWidth(0.65).stroke();
     };
-    function write(value, x, y, w, { bold = false, size = base, align = 'left' } = {}) {
+    function write(value, x, y, w, { bold = false, size = base, align = 'left', measureOnly = false } = {}) {
       doc.font(bold ? 'Bold' : 'Regular').fontSize(size).fillColor(black);
       const options = { width: w, lineGap: gap, align };
       const height = doc.heightOfString(value, options);
-      if (draw) doc.text(value, x, y, options);
+      if (draw && !measureOnly) doc.text(value, x, y, options);
       return height;
     }
     function section(value, y) {
@@ -185,6 +187,39 @@ async function renderAnalysisPdf(result) {
         line(x, y, x, y + height);
       }
       return y + height;
+    }
+
+    function nextPage() {
+      doc.addPage();
+      write('ERIS', left, 34, 60, { bold: true });
+      write(`Mã hồ sơ: ERIS-${report.employeeCode} · ${doc.bufferedPageRange().count}`, left + 64, 34, width - 64, { align: 'right' });
+      line(left, 54, left + width, 54);
+      return 65;
+    }
+
+    function writePaged(value, x, y, w, options, newPage, bottom = pageBottom) {
+      const measure = part => write(part, x, y, w, { ...options, measureOnly: true });
+      let remaining = value;
+      while (measure(remaining) > bottom - y) {
+        const chars = Array.from(remaining);
+        let low = 0;
+        let high = chars.length;
+        while (low < high) {
+          const mid = Math.ceil((low + high) / 2);
+          if (measure(chars.slice(0, mid).join('')) <= bottom - y) low = mid;
+          else high = mid - 1;
+        }
+        if (low > 0) {
+          let cut = low;
+          // Prefer the last word break, but split an unusually long token when needed.
+          while (cut > 0 && !/\s/.test(chars[cut - 1])) cut--;
+          if (cut < low / 2) cut = low;
+          write(chars.slice(0, cut).join('').trimEnd(), x, y, w, options);
+          remaining = chars.slice(cut).join('').trimStart();
+        }
+        y = newPage();
+      }
+      return y + write(remaining, x, y, w, options);
     }
 
     write('ERIS', left, 34, 60, { bold: true });
@@ -216,7 +251,7 @@ async function renderAnalysisPdf(result) {
       return next;
     });
     const quoteStart = Math.max(...columnEnds) + 4;
-    const quoteEnds = report.quotes.map((item, index) => {
+    const quoteEnds = (paginate ? [] : report.quotes).map((item, index) => {
       const x = left + half * index + padding;
       line(x, quoteStart, x + inner, quoteStart);
       const top = quoteStart + 6 + write(item.label, x, quoteStart + 6, inner, { bold: true }) + 5;
@@ -229,28 +264,66 @@ async function renderAnalysisPdf(result) {
     rectangle(left, y, width, signalEnd - y);
     line(left + half, y, left + half, signalEnd);
 
-    y = section('3. CHÍNH SÁCH ĐỀ XUẤT', signalEnd + 10);
-    const codeWidth = 55.5;
-    y = tableRow([
-      { value: 'MÃ', bold: true, align: 'center' },
-      { value: 'NỘI DUNG CHÍNH SÁCH & HƯỚNG DẪN TRIỂN KHAI', bold: true },
-    ], [codeWidth, width - codeWidth], y, 23);
-    if (!report.policies.length) y = tableRow([{ value: '—', align: 'center' }, { value: report.emptyPolicies }], [codeWidth, width - codeWidth], y);
-    for (const item of report.policies) {
-      const x = left + codeWidth + padding;
-      const w = width - codeWidth - padding * 2;
-      let next = y + 6;
-      const codeHeight = write(item.code, left + 3, next, codeWidth - 6, { bold: true, align: 'center' });
-      next += write(item.name, x, next, w, { bold: true }) + 4;
-      next += write(`Hướng dẫn Quản lý trực tiếp: ${item.description}`, x, next, w);
-      const extra = [item.reason && `Lý do đề xuất: ${item.reason}`, item.evidence && `Dẫn chứng: ${item.evidence}`, item.verification && `HR cần xác minh: ${item.verification}`].filter(Boolean);
-      for (const entry of extra) next += 3 + write(entry, x, next + 3, w);
-      const end = Math.max(next, y + 6 + codeHeight) + 6;
-      rectangle(left, y, width, end - y);
-      line(left + codeWidth, y, left + codeWidth, end);
-      y = end;
+    y = signalEnd + 10;
+    if (paginate) {
+      for (const quote of report.quotes) {
+        if (y + 42 > pageBottom) y = nextPage();
+        y += write(quote.label, left, y, width, { bold: true }) + 5;
+        y = writePaged(quote.body, left + 8, y, width - 16, {}, nextPage) + 10;
+      }
+      if (y + 95 > pageBottom) y = nextPage();
     }
 
+    const codeWidth = 55.5;
+    function policyHeader(top, continued = false) {
+      top = section(continued ? '3. CHÍNH SÁCH ĐỀ XUẤT (TIẾP)' : '3. CHÍNH SÁCH ĐỀ XUẤT', top);
+      return tableRow([
+        { value: 'MÃ', bold: true, align: 'center' },
+        { value: 'NỘI DUNG CHÍNH SÁCH & HƯỚNG DẪN TRIỂN KHAI', bold: true },
+      ], [codeWidth, width - codeWidth], top, 23);
+    }
+    y = policyHeader(y);
+    const entries = report.policies.length ? report.policies : [{ code: '—', description: report.emptyPolicies }];
+    for (const item of entries) {
+      const x = left + codeWidth + padding;
+      const w = width - codeWidth - padding * 2;
+      const codeOptions = { bold: true, align: 'center' };
+      const paragraphs = item.name ? [
+        { value: item.name, bold: true, gap: 0 },
+        { value: `Hướng dẫn Quản lý trực tiếp: ${item.description}`, gap: 4 },
+        ...[item.reason && `Lý do đề xuất: ${item.reason}`, item.evidence && `Dẫn chứng: ${item.evidence}`, item.verification && `HR cần xác minh: ${item.verification}`]
+          .filter(Boolean).map(value => ({ value, gap: 3 })),
+      ] : [{ value: item.description, gap: 0 }];
+      const codeHeight = write(item.code, left + 3, y, codeWidth - 6, { ...codeOptions, measureOnly: true });
+      const rowHeight = Math.max(codeHeight, paragraphs.reduce((sum, item) =>
+        sum + item.gap + write(item.value, x, y, w, { bold: item.bold, measureOnly: true }), 0)) + 12;
+      if (paginate && y + rowHeight > pageBottom && (rowHeight < pageBottom - 140 || y > pageBottom - 100)) {
+        y = policyHeader(nextPage(), true);
+      }
+      let rowTop = y;
+      let next = y + 6;
+      write(item.code, left + 3, next, codeWidth - 6, codeOptions);
+      const closeRow = end => {
+        rectangle(left, rowTop, width, end - rowTop);
+        line(left + codeWidth, rowTop, left + codeWidth, end);
+      };
+      const continueRow = () => {
+        closeRow(pageBottom);
+        rowTop = policyHeader(nextPage(), true);
+        write(item.code, left + 3, rowTop + 6, codeWidth - 6, codeOptions);
+        return rowTop + 6;
+      };
+      for (const part of paragraphs) {
+        next += part.gap;
+        next = paginate
+          ? writePaged(part.value, x, next, w, { bold: part.bold }, continueRow, pageBottom - 6)
+          : next + write(part.value, x, next, w, { bold: part.bold });
+      }
+      y = Math.max(next, rowTop + 6 + codeHeight) + 6;
+      closeRow(y);
+    }
+
+    if (paginate && y + 100 > pageBottom) y = nextPage();
     const signatures = Math.max(y + 8, 704);
     line(left, signatures, left + width, signatures);
     for (const [index, [label, role]] of [
@@ -270,11 +343,9 @@ async function renderAnalysisPdf(result) {
 
   const size = [9.5, 9, 8.5].find(base => layout(base, false) <= doc.page.height - 34);
   if (size) layout(size, true);
-  const fits = size && doc.bufferedPageRange().count === 1;
+  else layout(9.5, true, true);
   doc.end();
-  const buffer = await completed;
-  if (!fits) throw new AppError(422, 'Nội dung báo cáo không vừa một trang A4 ở cỡ chữ dễ đọc.');
-  return buffer;
+  return completed;
 }
 
 module.exports = { renderAnalysisPdf, reportData };
