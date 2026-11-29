@@ -5,7 +5,8 @@ const columns='id,name,shift_type,start_time,end_time,break_start,break_end,work
 class WorkSchedulesRepository {
  constructor(pool){this.pool=pool;}
  async findActor(id){return (await this.pool.query('SELECT r.name AS role,u.status FROM users u JOIN role r ON r.id=u.role_id WHERE u.id=$1',[id])).rows[0]||null;}
- async findAll(){return (await this.pool.query(`SELECT ${columns} FROM work_schedules ORDER BY id`)).rows;}
+ async findAll(){return (await this.pool.query(`SELECT ${columns}, (EXISTS(SELECT 1 FROM employees e WHERE e.work_schedule_id=work_schedules.id)
+  OR EXISTS(SELECT 1 FROM attendance a WHERE a.work_schedule_id=work_schedules.id)) AS is_referenced FROM work_schedules ORDER BY id`)).rows;}
  async create(schedule,actorId){return transaction(this.pool,c=>this.insert(c,schedule,actorId));}
  async requireHr(c,actorId){
   const {rows}=await c.query("SELECT u.id FROM users u JOIN role r ON r.id=u.role_id WHERE u.id=$1 AND u.status='ACTIVE' AND r.name='HR' FOR SHARE OF u,r",[actorId]);
@@ -28,12 +29,18 @@ class WorkSchedulesRepository {
  async update(id,actorId,prepare){return transaction(this.pool,async c=>{
   await this.requireHr(c,actorId);await this.shiftLock(c);
   const old=(await c.query(`SELECT ${columns} FROM work_schedules WHERE id=$1 FOR UPDATE`,[id])).rows[0];if(!old)throw new AppError(404,'Work schedule not found.');
+  await this.assertUnused(c,id);
   const patch=prepare(old),keys=Object.keys(patch);
   if(Object.hasOwn(patch,'shift_type'))patch.shift_type=await this.uniqueShift(c,patch.shift_type,id);
   await this.checkBreakSchema(c,{...old,...patch});
   const row=(await c.query(`UPDATE work_schedules SET ${keys.map((k,i)=>`${k}=$${i+1}`).join(',')} WHERE id=$${keys.length+1} RETURNING ${columns}`,[...keys.map(k=>patch[k]),id])).rows[0];
   await recordChange(c,actorId,'work_schedules',id,'UPDATE',old,row);return row;
  });}
+ async assertUnused(c,id){
+  const employees=(await c.query('SELECT id FROM employees WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
+  const attendance=(await c.query('SELECT id FROM attendance WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
+  if(employees.length||attendance.length)throw new AppError(409,'Ca làm đã được hồ sơ nhân sự hoặc chấm công tham chiếu; không được sửa hoặc xóa. / Referenced work schedules cannot be updated or deleted.');
+ }
  async remove(id,actorId){return transaction(this.pool,async c=>{
   await this.requireHr(c,actorId);await this.shiftLock(c);
   const old=(await c.query(`SELECT ${columns} FROM work_schedules WHERE id=$1 FOR UPDATE`,[id])).rows[0];
@@ -41,7 +48,7 @@ class WorkSchedulesRepository {
   const used=(await c.query('SELECT id FROM employees WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
   if(used.length)throw new AppError(409,'Không thể xóa lịch vì vẫn còn hồ sơ nhân viên sử dụng. Hãy cập nhật hồ sơ nhân viên trước. / Employees still use this work schedule.');
   const historical=(await c.query('SELECT id FROM attendance WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
-  if(historical.length)throw new AppError(409,'Lịch đang được hồ sơ chấm công tham chiếu nên chưa thể xóa. Bạn có thể ngừng hoạt động lịch. / Attendance records still reference this schedule.');
+  if(historical.length)throw new AppError(409,'Lịch đang được hồ sơ chấm công tham chiếu nên chưa thể xóa. Không được sửa hoặc xóa lịch đã có tham chiếu. / Attendance records still reference this schedule.');
   await c.query('DELETE FROM work_schedules WHERE id=$1',[id]);
   await writeAudit(c,{actorId,entityType:'work_schedules',entityId:id,action:'DELETE',oldValue:old,newValue:null});
   return {id};

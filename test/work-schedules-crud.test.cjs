@@ -51,3 +51,9 @@ test('DELETE route requires authentication and forwards the route ID to service'
  const calls=[],app=express();app.use(express.json());app.use('/work-schedules',createWorkSchedulesRouter({service:{remove:async(...args)=>{calls.push(args);return {id:16};}},authenticate:(req,res,next)=>{if(!req.headers.actor)return res.sendStatus(401);req.auth={userId:1};next();}}));
  const server=app.listen(0,'127.0.0.1');await new Promise(r=>server.once('listening',r));try{const url=`http://127.0.0.1:${server.address().port}/work-schedules/16`;assert.equal((await fetch(url,{method:'DELETE'})).status,401);const result=await fetch(url,{method:'DELETE',headers:{actor:'1'}});assert.equal(result.status,200);assert.deepEqual((await result.json()).data,{id:16});assert.equal(calls[0][1],'16');}finally{server.closeAllConnections();await new Promise(r=>server.close(r));}
 });
+test('employee and attendance references block all schedule updates, including status',async()=>{
+ for(const opts of [{employee:true},{attendance:true}])for(const patch of [{name:'Changed'},{status:'INACTIVE'},{start_time:'09:00:00'}]){
+  const f=fixture(opts);await assert.rejects(f.repo.update(16,1,()=>patch),e=>e.statusCode===409);
+  assert(f.calls.some(c=>c.sql==='ROLLBACK'));assert(!f.calls.some(c=>c.sql.startsWith('UPDATE work_schedules')));
+ }
+});

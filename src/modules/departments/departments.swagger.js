@@ -127,6 +127,7 @@ const departmentsPaths = {
       }
     },
     patch: {
+      description: 'Departments with ACTIVE employees referencing them directly or through positions cannot be updated. Deletion is soft deactivation and follows the same restriction.',
       tags: ['Departments'],
       operationId: 'updateDepartment',
       summary: 'Update a department',

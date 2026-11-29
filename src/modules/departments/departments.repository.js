@@ -1,3 +1,4 @@
+const { AppError } = require('../../common/errors/app-error');
 const { auditMutation, transaction } = require('../audit_logs/repositories/audit.repository');
 class DepartmentsRepository {
   constructor(databasePool) {
@@ -19,7 +20,9 @@ class DepartmentsRepository {
 
   async findAll() {
     const { rows } = await this.databasePool.query(
-      `SELECT id, code, name, description, status
+      `SELECT id, code, name, description, status,
+       EXISTS (SELECT 1 FROM employees e LEFT JOIN positions p ON p.id=e.position_id
+         WHERE e.employment_status='ACTIVE' AND (e.department_id=departments.id OR p.department_id=departments.id)) AS "hasActiveEmployees"
        FROM departments
        ORDER BY id ASC`
     );
@@ -60,7 +63,9 @@ class DepartmentsRepository {
 
   async findById(id) {
     const { rows } = await this.databasePool.query(
-      `SELECT id, code, name, description, status
+      `SELECT id, code, name, description, status,
+       EXISTS (SELECT 1 FROM employees e LEFT JOIN positions p ON p.id=e.position_id
+         WHERE e.employment_status='ACTIVE' AND (e.department_id=departments.id OR p.department_id=departments.id)) AS "hasActiveEmployees"
        FROM departments
        WHERE id = $1
        LIMIT 1`,
@@ -74,9 +79,9 @@ class DepartmentsRepository {
     const { rows } = await this.databasePool.query(
       `SELECT EXISTS (
          SELECT 1
-         FROM employees
-         WHERE department_id = $1
-           AND employment_status = 'ACTIVE'
+         FROM employees e LEFT JOIN positions p ON p.id=e.position_id
+         WHERE (e.department_id = $1 OR p.department_id = $1)
+           AND e.employment_status = 'ACTIVE'
        ) AS "hasActiveEmployees"`,
       [departmentId]
     );
@@ -89,7 +94,13 @@ class DepartmentsRepository {
       { actorId, table: 'departments', id: id, action: 'SOFT_DELETE' },
       () => new DepartmentsRepository(client)._deactivate(id)));
   }
+  async assertEditable(id) {
+    await this.databasePool.query('SELECT id FROM positions WHERE department_id=$1 ORDER BY id FOR UPDATE', [id]);
+    await this.databasePool.query('SELECT e.id FROM employees e LEFT JOIN positions p ON p.id=e.position_id WHERE e.department_id=$1 OR p.department_id=$1 ORDER BY e.id FOR SHARE OF e', [id]);
+    if (await this.hasActiveEmployees(id)) throw new AppError(409, 'Phòng ban còn nhân sự ACTIVE tham chiếu trực tiếp hoặc qua chức danh; không được sửa hoặc xóa. / Active employees still reference this department or its positions.');
+  }
   async _deactivate(id) {
+    await this.assertEditable(id);
     const { rows } = await this.databasePool.query(
       `UPDATE departments
        SET status = 'INACTIVE',
@@ -114,6 +125,7 @@ class DepartmentsRepository {
       () => new DepartmentsRepository(client)._update(id, data)));
   }
   async _update(id, department) {
+    await this.assertEditable(id);
     const assignments = [];
     const values = [];
 

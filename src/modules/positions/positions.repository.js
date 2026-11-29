@@ -27,7 +27,8 @@ class PositionsRepository {
          job_level AS "jobLevel",
          department_id AS "departmentId",
          description,
-         status
+         status,
+         EXISTS (SELECT 1 FROM employees e WHERE e.position_id=positions.id AND e.employment_status='ACTIVE') AS "hasActiveEmployees"
        FROM positions
        WHERE ($1::integer IS NULL OR department_id=$1)
        ORDER BY id ASC`,
@@ -47,6 +48,7 @@ class PositionsRepository {
          department_id AS "departmentId",
          description,
          status,
+         EXISTS (SELECT 1 FROM employees e WHERE e.position_id=positions.id AND e.employment_status='ACTIVE') AS "hasActiveEmployees",
          created_at AS "createdAt",
          updated_at AS "updatedAt"
        FROM positions
@@ -88,6 +90,7 @@ class PositionsRepository {
          department_id AS "departmentId",
          description,
          status,
+         EXISTS (SELECT 1 FROM employees e WHERE e.position_id=positions.id AND e.employment_status='ACTIVE') AS "hasActiveEmployees",
          created_at AS "createdAt",
          updated_at AS "updatedAt"`,
       [name, jobLevel, description, departmentId]
@@ -102,6 +105,14 @@ class PositionsRepository {
       () => new PositionsRepository(client)._update(id, data)));
   }
   async _update(id, position) {
+    await this.databasePool.query('SELECT id FROM employees WHERE position_id=$1 ORDER BY id FOR SHARE', [id]);
+    const existing = await this.findById(id);
+    if (!existing) throw new AppError(404, 'Position not found.');
+    if (existing.hasActiveEmployees &&
+        ((Object.hasOwn(position, 'name') && position.name !== existing.name) ||
+         (Object.hasOwn(position, 'jobLevel') && Number(position.jobLevel) !== Number(existing.jobLevel)))) {
+      throw new AppError(409, 'Chá»©c danh Ä‘ang cÃ³ nhÃ¢n sá»± ACTIVE sá»­ dá»¥ng; chá»‰ Ä‘Æ°á»£c sá»­a mÃ´ táº£. / Only the description can be changed while active employees use this position.');
+    }
     const assignments = [];
     const values = [];
 
@@ -146,7 +157,7 @@ class PositionsRepository {
          SELECT 1
          FROM employees
          WHERE position_id = $1
-           AND employment_status <> 'INACTIVE'
+           AND employment_status = 'ACTIVE'
        ) AS "hasNonInactiveEmployees"`,
       [positionId]
     );
@@ -160,6 +171,7 @@ class PositionsRepository {
       () => new PositionsRepository(client)._deactivate(id)));
   }
   async _deactivate(id) {
+    await this.databasePool.query('SELECT id FROM employees WHERE position_id=$1 ORDER BY id FOR SHARE', [id]);
     if (await this.hasNonInactiveEmployees(id)) {
       throw new AppError(409, 'Cannot delete this position because employees still use it. Assign another position to those employees or deactivate their profiles first.');
     }

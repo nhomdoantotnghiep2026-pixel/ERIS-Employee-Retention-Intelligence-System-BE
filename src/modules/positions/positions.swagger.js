@@ -101,6 +101,7 @@ const positionsPaths = {
     patch: {
       tags: ['Positions'],
       summary: 'Cập nhật vị trí công việc (HR)',
+      description: 'Chức danh có nhân sự ACTIVE chỉ được sửa mô tả; không được đổi tên hoặc cấp bậc. Xóa là chuyển INACTIVE, chỉ khi không còn nhân sự ACTIVE tham chiếu.',
       security: [{ bearerAuth: [] }],
       parameters: [{
         name: 'id',
