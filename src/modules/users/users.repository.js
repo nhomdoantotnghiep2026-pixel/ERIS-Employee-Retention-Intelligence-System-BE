@@ -1,3 +1,5 @@
+const {AppError}=require('../../common/errors/app-error');
+const {transaction,writeAudit}=require('../audit_logs/repositories/audit.repository');
 class UsersRepository {
   constructor(databasePool) {
     this.databasePool = databasePool;
@@ -55,23 +57,24 @@ class UsersRepository {
     return rows[0] || null;
   }
 
-  async updateHrStatus(userId, status) {
-    const { rows } = await this.databasePool.query(
-      `UPDATE users
-       SET status = $2,
-           updated_at = CURRENT_TIMESTAMP
-       WHERE users.id = $1
-         AND users.role_id = (SELECT id FROM role WHERE name = 'HR')
-       RETURNING users.id,
-                 users.email,
-                 users.full_name AS "fullName",
-                 users.status,
-                 users.created_at AS "createdAt"`,
-      [userId, status]
-    );
-
-    return rows[0] || null;
+  async updateHrStatus(userId, status, actorId) {
+    return transaction(this.databasePool, async client => {
+      const actor=(await client.query("SELECT u.id FROM users u JOIN role r ON r.id=u.role_id WHERE u.id=$1 AND u.status='ACTIVE' AND r.name='ADMIN' FOR SHARE OF u,r",[actorId])).rows[0];
+      if(!actor)throw new AppError(403,'Chỉ Admin đang hoạt động được đổi trạng thái tài khoản.');
+      const before=(await client.query(`SELECT u.id,u.email,u.full_name AS "fullName",u.status,u.employee_id AS "employeeId",r.name AS role,u.created_at AS "createdAt"
+        FROM users u JOIN role r ON r.id=u.role_id WHERE u.id=$1 FOR UPDATE OF u`,[userId])).rows[0];
+      if(!before)throw new AppError(404,'Không tìm thấy tài khoản.');
+      if(!['HR','EMPLOYEE'].includes(before.role))throw new AppError(403,'Chỉ được khóa hoặc mở khóa tài khoản HR và nhân viên.');
+      if(before.status==='IN_PROCESS')throw new AppError(409,'Tài khoản chưa hoàn tất kích hoạt. Không thể dùng thao tác mở khóa để bỏ qua xác minh.');
+      if(status==='ACTIVE'&&before.role==='EMPLOYEE'&&before.employeeId!=null){
+        const employee=(await client.query('SELECT employment_status FROM employees WHERE id=$1 FOR SHARE',[before.employeeId])).rows[0];
+        if(!employee||employee.employment_status!=='ACTIVE')throw new AppError(409,'Hồ sơ nhân viên đang ngừng hoạt động, chưa thể mở khóa tài khoản.');
+      }
+      if(before.status===status)return before;
+      const updated=(await client.query('UPDATE users SET status=$2,updated_at=CURRENT_TIMESTAMP WHERE id=$1 RETURNING id,status',[userId,status])).rows[0];
+      await writeAudit(client,{actorId,entityType:'users',entityId:userId,action:'UPDATE',oldValue:{status:before.status},newValue:{status:updated.status}});
+      return {...before,status:updated.status};
+    });
   }
 }
-
 module.exports = { UsersRepository };

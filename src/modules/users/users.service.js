@@ -30,9 +30,9 @@ class UsersService {
   }
 
   async updateHrStatus({ actorId, userId, status }) {
-    const actor = await this.usersRepository.findUserRoleById(actorId);
+    const actor = await this.readActor(actorId);
     if (actor?.role !== USER_ROLE.ADMIN) {
-      throw new AppError(403, 'Only ADMIN can update HR account status.');
+      throw new AppError(403, 'Only ADMIN can update account status.');
     }
 
     const targetUser = await this.usersRepository.findUserById(userId);
@@ -40,11 +40,11 @@ class UsersService {
       throw new AppError(404, 'User not found.');
     }
 
-    if (targetUser.role !== USER_ROLE.HR) {
-      throw new AppError(403, 'Only HR account status can be updated.');
+    if (![USER_ROLE.HR, USER_ROLE.EMPLOYEE].includes(targetUser.role)) {
+      throw new AppError(403, 'Only HR or EMPLOYEE account status can be updated.');
     }
 
-    const updatedUser = await this.usersRepository.updateHrStatus(userId, status);
+    const updatedUser = await this.usersRepository.updateHrStatus(userId, status, actorId);
 
     if (!updatedUser) {
       throw new AppError(404, 'User not found.');
@@ -58,7 +58,7 @@ class UsersService {
       id: updatedUser.id,
       email: updatedUser.email,
       fullName: updatedUser.fullName,
-      role: USER_ROLE.HR,
+      role: updatedUser.role,
       status: updatedUser.status,
       createdAt: updatedUser.createdAt
     };

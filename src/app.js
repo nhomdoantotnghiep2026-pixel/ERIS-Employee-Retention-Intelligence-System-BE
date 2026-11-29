@@ -64,7 +64,7 @@ const surveysRepository = new SurveysRepository(databasePool);
 const surveysService = new SurveysService({ surveysRepository });
 const surveysController = new SurveysController(surveysService);
 const usersRepository = new UsersRepository(databasePool);
-const usersService = new UsersService({ usersRepository });
+const usersService = new UsersService({ usersRepository, revokeUserSessions: userId => authService.revokeRefreshSessions(userId) });
 const usersController = new UsersController(usersService);
 
 app.get('/employee-education-demo', (_req,res) => { res.set('Cache-Control','no-store');res.sendFile(require('node:path').join(__dirname,'../demo/employee-education/index.html')); });
