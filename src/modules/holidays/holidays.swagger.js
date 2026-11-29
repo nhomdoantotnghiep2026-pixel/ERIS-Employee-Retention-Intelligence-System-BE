@@ -13,5 +13,8 @@ const replace=operation('HR sửa đầy đủ ngày lễ chưa bắt đầu','C
 const patch=operation('HR cập nhật một phần ngày lễ chưa bắt đầu','Quy tắc giống PUT. Body cần ít nhất một trong name,start_date,end_date,description; không nhận user_id,id,status.');patch.parameters=idParam;patch.requestBody={required:true,content:{'application/json':{schema:{...schema,required:[],minProperties:1}}}};
 const remove=operation('HR xóa mềm ngày lễ chưa bắt đầu','DELETE không nhận body. Chỉ khi start_date sau hôm nay theo giờ Việt Nam; chuyển status=INACTIVE và ghi audit, không xóa vật lý. Holiday đã bắt đầu, đang diễn ra hoặc đã kết thúc trả 409.');remove.parameters=idParam;
 holidaysPaths['/api/holidays/{id}']={get:detail,put:replace,patch,delete:remove};
+const referenceRule='Trả 409 kèm details.references khi ngày lễ đã được dùng trong chấm công hoặc có hồ sơ nghỉ phép giao với khoảng ngày lễ.';
+for(const operation of [replace,patch,remove])operation.description+=' '+referenceRule;
+for(const operation of [holidaysPaths['/api/holidays'].get,detail])operation.description+=' Ngày lễ ACTIVE chưa bắt đầu có trường references với hai cờ attendance và leave.';
 holidaysPaths['/api/holidays'].get.parameters=[{in:'query',name:'status',schema:{type:'string',enum:['ACTIVE','INACTIVE','ALL'],default:'ACTIVE'}},{in:'query',name:'from',schema:{type:'string',format:'date'}},{in:'query',name:'to',schema:{type:'string',format:'date'}},{in:'query',name:'limit',schema:{type:'integer',minimum:1,maximum:200,default:100}},{in:'query',name:'offset',schema:{type:'integer',minimum:0,maximum:10000000,default:0}}];
 module.exports={holidaysPaths};

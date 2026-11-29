@@ -20,6 +20,7 @@ test('TEMP PostgreSQL: HR API, preview/confirm/idempotency, calendar and part-ti
  INSERT INTO employees VALUES(10,'PT010','Part Time','PART_TIME',1),(11,'FT011','Full Time','FULL_TIME',1),(12,'NO012','No Schedule','PART_TIME',NULL);
  CREATE TEMP TABLE attendance(id int PRIMARY KEY,employee_id int,work_date date,check_in timestamp,check_out timestamp,working_minutes int,record_status text);
  INSERT INTO attendance VALUES(1,10,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'ACTIVE'),(2,11,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'ACTIVE'),(3,10,'2026-11-17','2026-11-17 22:00','2026-11-18 06:00',480,'ACTIVE'),(4,10,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'CANCEL');
+ ALTER TABLE attendance ADD COLUMN attendance_status text;
  CREATE TEMP TABLE employee_leave_records(id int,employee_id int,start_date date,end_date date,record_status text);
  CREATE TEMP TABLE audit_logs(user_id int,entity_type text,entity_id int,action text,old_value jsonb,new_value jsonb);`);
  const db={query:(...a)=>c.query(...a)},pool={query:db.query,connect:async()=>({...db,release(){}})},service=new HolidayService(pool,{clock:()=>new Date('2026-11-15T05:00:00Z')});

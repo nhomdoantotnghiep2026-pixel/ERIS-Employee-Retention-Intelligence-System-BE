@@ -1,15 +1,16 @@
-const {leaveCalendar}=require('../holidays/holidays.service');
+const {calendarLock,leaveCalendar}=require('../holidays/holidays.service');
 const V=require('./leave-records.validation');
 const {lockEmployee,projection}=require('./leave-records.repository');
 const {parse}=require('./services/leave-records.import');
 class LeaveRecordsService {
  constructor(repo){this.repo=repo;}
- async create(user,body){const row=V.input(body);return this.repo.transaction(async db=>{const a=await this.repo.actor(db,user);await lockEmployee(db,row.employee_id);await this.repo.validate(db,row);const saved=await this.repo.insert(db,row,a);return {...saved,calendar:await leaveCalendar(db,row.employee_id,row.start_date,row.end_date)};});}
+ async create(user,body){const row=V.input(body);return this.repo.transaction(async db=>{const a=await this.repo.actor(db,user);await calendarLock(db,true);await lockEmployee(db,row.employee_id);await this.repo.validate(db,row);const saved=await this.repo.insert(db,row,a);return {...saved,calendar:await leaveCalendar(db,row.employee_id,row.start_date,row.end_date)};});}
  async cancel(user,id,body){
   id=V.id(id);
   const reason=V.cancellationReason(body);
   return this.repo.transaction(async db=>{
    const actor=await this.repo.actor(db,user);
+   await calendarLock(db,true);
    const initial=await this.repo.find(db,id);
    await lockEmployee(db,initial.employee_id);
    const row=await this.repo.find(db,id);
@@ -53,7 +54,7 @@ class LeaveRecordsService {
  async import(user,file,confirm=false,fingerprint){const parsed=await parse(file);if(confirm&&(!fingerprint||fingerprint!==parsed.fingerprint))V.fail('FILE_CHANGED','Resubmit the previewed file and its fingerprint.',409);
  return this.repo.transaction(async db=>{const actor=await this.repo.actor(db,user);const employees=(await db.query('SELECT id,employee_code FROM employees')).rows;const types=await this.repo.types(db);
  // Stable lock ordering prevents two multi-employee imports from deadlocking.
- if(confirm){const ids=[...new Set(parsed.rows.map(r=>employees.find(e=>e.employee_code===r.employee_code)?.id).filter(Boolean))].sort((a,b)=>a-b);for(const id of ids)await lockEmployee(db,id);}
+ if(confirm){await calendarLock(db,true);const ids=[...new Set(parsed.rows.map(r=>employees.find(e=>e.employee_code===r.employee_code)?.id).filter(Boolean))].sort((a,b)=>a-b);for(const id of ids)await lockEmployee(db,id);}
  const rows=[],accepted=[],seen=new Set();for(const raw of parsed.rows){const out={...raw};try{
  if(raw.parse_error)V.fail('VALIDATION_ERROR',raw.parse_error);
  const employee=employees.find(e=>e.employee_code===raw.employee_code),type=types.find(t=>t.code===raw.leave_type);

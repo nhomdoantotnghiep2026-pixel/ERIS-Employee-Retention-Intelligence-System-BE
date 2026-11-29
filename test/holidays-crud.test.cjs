@@ -2,12 +2,13 @@ const test=require('node:test'),assert=require('node:assert/strict'),ExcelJS=req
 const {HolidayService,createHolidayRouter,input,todayVN,holidayId}=require('../src/modules/holidays/holidays.service');
 function fixture(){
  let now=new Date('2026-11-18T05:00:00Z');
- const state={rows:[],audits:[],next:1,queries:[],rejectAudit:false};let backup;
+ const state={rows:[],audits:[],next:1,queries:[],rejectAudit:false,references:new Map()};let backup;
  const pool={async query(sql,args=[]){state.queries.push(sql);assert(!/CREATE (?:TEMP )?TABLE|ALTER TABLE|DROP TABLE|TRUNCATE/.test(sql),'No real schema changes or TEMP tables');
   if(sql==='BEGIN'){backup=structuredClone({rows:state.rows,audits:state.audits,next:state.next});return {rows:[]};}
   if(sql==='ROLLBACK'){Object.assign(state,backup);return {rows:[]};}
   if(sql==='COMMIT'||sql.startsWith('SET LOCAL')||sql.startsWith('SELECT pg_advisory'))return {rows:[]};
   if(sql.includes('SELECT u.id FROM users'))return {rows:[1,2].includes(args[0])?[{id:args[0]}]:[]};
+  if(sql.includes('AS attendance,')&&sql.includes('AS leave'))return {rows:[state.references.get(args[0])||{attendance:false,leave:false}]};
   if(sql.includes('FROM attendance'))return {rows:[]};
   if(sql.startsWith('SELECT')&&sql.includes('FROM holidays')){
    let rows=structuredClone(state.rows);
@@ -63,6 +64,21 @@ test('list/detail handle status, pagination, date filters, 404 and HR authorizat
  for(const q of [{status:'BAD'},{limit:'0'},{limit:'201'},{offset:'-1'},{from:'2026-11'},{from:'2026-12-01',to:'2026-11-01'},{user_id:'1'}])await assert.rejects(service.list(1,q),e=>e.statusCode===400);
  for(const fn of [()=>service.detail(1,999),()=>service.remove(1,999),()=>service.update(1,999,good)])await assert.rejects(fn(),e=>e.statusCode===404);
  for(const fn of [()=>service.list(3),()=>service.detail(3,1),()=>service.create(3,good),()=>service.remove(3,1),()=>service.update(3,1,good)])await assert.rejects(fn(),e=>e.statusCode===403);
+});
+test('attendance, leave, and combined references each block PUT, PATCH and DELETE',async()=>{
+ const {service,state}=fixture(),{data:holiday}=await service.create(1,good);
+ for(const references of [{attendance:true,leave:false},{attendance:false,leave:true},{attendance:true,leave:true}]){
+  state.references.set(holiday.id,references);
+  const blocked=e=>e.statusCode===409&&e.details.references===references;
+  await assert.rejects(service.update(1,holiday.id,{...good,name:'Blocked'}),blocked);
+  await assert.rejects(service.update(1,holiday.id,{name:'Blocked'},true),blocked);
+  await assert.rejects(service.remove(1,holiday.id),blocked);
+  assert.deepEqual((await service.detail(1,holiday.id)).data.references,references);
+  assert.deepEqual((await service.list(1)).data[0].references,references);
+ }
+ assert.equal(state.rows[0].name,good.name);
+ assert.equal(state.rows[0].status,'ACTIVE');
+ assert.equal(state.audits.length,1);
 });
 test('import rejects past/today, partial dates and time cells per row; confirm rechecks future dates',async()=>{
  const {service,state,setTime}=fixture();const file=await workbook([['Today','2026-11-18','2026-11-18',''],['Partial','2026-11','2026-11-20',''],['Clock',new Date('2026-11-20T08:00:00Z'),'2026-11-20',''],['Good','2026-11-20','2026-11-20','']]);

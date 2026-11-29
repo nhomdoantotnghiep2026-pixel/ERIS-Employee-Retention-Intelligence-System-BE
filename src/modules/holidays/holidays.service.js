@@ -4,6 +4,7 @@ const ExcelJS=require('exceljs');
 const {createHash}=require('node:crypto');
 const {AppError}=require('../../common/errors/app-error');
 const {writeAudit}=require('../audit_logs/repositories/audit.repository');
+const {holidayReferences}=require('./holiday-references.repository');
 const columns='id,user_id,name,start_date::text,end_date::text,description,status';
 function fail(message,status=400){throw new AppError(status,message);}
 function day(v){if(typeof v!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(v)||v.startsWith('0000-')||!Number.isFinite(Date.parse(v))||new Date(v).toISOString().slice(0,10)!==v)fail('Ngày phải hợp lệ và dùng YYYY-MM-DD.');return v;}
@@ -20,6 +21,14 @@ function input(b){
 }
 async function actor(db,id){const a=(await db.query("SELECT u.id FROM users u JOIN role r ON r.id=u.role_id WHERE u.id=$1 AND u.status='ACTIVE' AND r.name='HR' FOR SHARE OF u,r",[id])).rows[0];if(!a)fail('Chỉ HR ACTIVE được quản lý ngày lễ.',403);return a;}
 async function calendarLock(db,shared=false){await db.query(`SELECT pg_advisory_xact_lock${shared?'_shared':''}(hashtext('company-holidays'))`);}
+async function assertHolidayUnused(db,holiday){
+ const references=await holidayReferences(db,holiday);
+ if(!references.attendance&&!references.leave)return;
+ const source=references.attendance&&references.leave?'chấm công và nghỉ phép':references.attendance?'chấm công':'nghỉ phép';
+ const error=new AppError(409,`Ngày lễ đã được sử dụng trong ${source} nên không thể sửa hoặc xóa.`);
+ error.details={references};
+ throw error;
+}
 async function workingWarnings(db,start,end){
  const rows=(await db.query(`SELECT a.id AS attendance_id,e.id AS employee_id,e.employee_code,e.full_name,e.employment_type,a.work_date::text,a.check_in,a.check_out,a.working_minutes
  FROM attendance a JOIN employees e ON e.id=a.employee_id WHERE a.record_status='ACTIVE' AND COALESCE(a.working_minutes,0)>0 AND a.check_in IS NOT NULL AND a.check_out>a.check_in
@@ -71,11 +80,15 @@ class HolidayService {
   });
  }
  async find(c,value,lock=false){const id=holidayId(value),row=(await c.query(`SELECT ${columns} FROM holidays WHERE id=$1 ${lock?'FOR UPDATE':''}`,[id])).rows[0];if(!row)fail('Không tìm thấy ngày lễ.',404);return row;}
- async detail(actorId,id){holidayId(id);return this.transaction(actorId,async c=>{const row=await this.find(c,id);return {data:row,warnings:row.status==='ACTIVE'?await workingWarnings(c,row.start_date,row.end_date):[]};},true);}
+ async detail(actorId,id){holidayId(id);return this.transaction(actorId,async c=>{const row=await this.find(c,id);await this.addReferences(c,row);return {data:row,warnings:row.status==='ACTIVE'?await workingWarnings(c,row.start_date,row.end_date):[]};},true);}
+ async addReferences(db,row){
+  if(row.status==='ACTIVE'&&row.start_date>todayVN(this.clock()))row.references=await holidayReferences(db,row);
+ }
  async update(actorId,id,body,partial=false){holidayId(id);if(partial)patchInput(body);else input(body);
   return this.transaction(actorId,async c=>{const before=await this.find(c,id,true);
    if(before.status!=='ACTIVE')fail('Chỉ được sửa ngày lễ ACTIVE.',409);
    if(before.start_date<=todayVN(this.clock()))fail('Không thể sửa ngày lễ đã bắt đầu hoặc đã kết thúc.',409);
+   await assertHolidayUnused(c,before);
    const next=input(partial?{name:before.name,start_date:before.start_date,end_date:before.end_date,description:before.description,...body}:body);
    const row=(await this.inspect(c,[{row:1,input:next}],before.id))[0];if(row.status!=='VALID')fail(row.message,row.status==='DUPLICATE'?409:(next.start_date<=todayVN(this.clock())?400:409));
    const after=(await c.query(`UPDATE holidays SET name=$2,start_date=$3,end_date=$4,description=$5 WHERE id=$1 RETURNING ${columns}`,[before.id,next.name,next.start_date,next.end_date,next.description])).rows[0];
@@ -85,6 +98,7 @@ class HolidayService {
  async remove(actorId,id){holidayId(id);return this.transaction(actorId,async c=>{const before=await this.find(c,id,true);
   if(before.start_date<=todayVN(this.clock()))fail('Chỉ được xóa ngày lễ chưa đến ngày bắt đầu theo giờ Việt Nam.',409);
   if(before.status==='INACTIVE')return {data:before,already_inactive:true};
+  await assertHolidayUnused(c,before);
   const after=(await c.query(`UPDATE holidays SET status='INACTIVE' WHERE id=$1 RETURNING ${columns}`,[before.id])).rows[0];
   await writeAudit(c,{actorId,entityType:'holidays',entityId:after.id,action:'DELETE',oldValue:before,newValue:after});return {data:after};
  });}
@@ -94,7 +108,11 @@ class HolidayService {
   const limit=query.limit===undefined?100:Number(query.limit),offset=query.offset===undefined?0:Number(query.offset);
   if(!['ACTIVE','INACTIVE','ALL'].includes(status)||from&&to&&from>to||!Number.isInteger(limit)||limit<1||limit>200||!Number.isSafeInteger(offset)||offset<0||offset>10000000||query.limit!==undefined&&!/^\d+$/.test(String(query.limit))||query.offset!==undefined&&!/^\d+$/.test(String(query.offset)))fail('Bộ lọc ngày/trạng thái/phân trang không hợp lệ.');
   return this.transaction(id,async c=>{const rows=(await c.query(`SELECT ${columns} FROM holidays WHERE ($1='ALL' OR status=$1) AND ($2::date IS NULL OR end_date>=$2::date) AND ($3::date IS NULL OR start_date<=$3::date) ORDER BY start_date,id LIMIT $4 OFFSET $5`,[status,from,to,limit,offset])).rows;
-   for(const r of rows)r.warnings=r.status==='ACTIVE'?await workingWarnings(c,r.start_date,r.end_date):[];return {data:rows,limit,offset};
+   for(const r of rows){
+    r.warnings=r.status==='ACTIVE'?await workingWarnings(c,r.start_date,r.end_date):[];
+    await this.addReferences(c,r);
+   }
+   return {data:rows,limit,offset};
   },true);
  }
 
