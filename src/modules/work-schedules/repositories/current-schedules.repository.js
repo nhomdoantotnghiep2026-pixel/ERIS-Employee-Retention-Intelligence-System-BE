@@ -1,6 +1,6 @@
 const {normalizeShiftType}=require('../../../common/validation/shift-type');
 const {AppError}=require('../../../common/errors/app-error');
-const {transaction,recordChange}=require('../../audit_logs/repositories/audit.repository');
+const {transaction,recordChange,writeAudit}=require('../../audit_logs/repositories/audit.repository');
 const columns='id,name,shift_type,start_time,end_time,break_start,break_end,working_days,status';
 class WorkSchedulesRepository {
  constructor(pool){this.pool=pool;}
@@ -33,6 +33,18 @@ class WorkSchedulesRepository {
   await this.checkBreakSchema(c,{...old,...patch});
   const row=(await c.query(`UPDATE work_schedules SET ${keys.map((k,i)=>`${k}=$${i+1}`).join(',')} WHERE id=$${keys.length+1} RETURNING ${columns}`,[...keys.map(k=>patch[k]),id])).rows[0];
   await recordChange(c,actorId,'work_schedules',id,'UPDATE',old,row);return row;
+ });}
+ async remove(id,actorId){return transaction(this.pool,async c=>{
+  await this.requireHr(c,actorId);await this.shiftLock(c);
+  const old=(await c.query(`SELECT ${columns} FROM work_schedules WHERE id=$1 FOR UPDATE`,[id])).rows[0];
+  if(!old)throw new AppError(404,'Không tìm thấy lịch làm việc. / Work schedule not found.');
+  const used=(await c.query('SELECT id FROM employees WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
+  if(used.length)throw new AppError(409,'Không thể xóa lịch vì vẫn còn hồ sơ nhân viên sử dụng. Hãy cập nhật hồ sơ nhân viên trước. / Employees still use this work schedule.');
+  const historical=(await c.query('SELECT id FROM attendance WHERE work_schedule_id=$1 LIMIT 1',[id])).rows;
+  if(historical.length)throw new AppError(409,'Lịch đang được hồ sơ chấm công tham chiếu nên chưa thể xóa. Bạn có thể ngừng hoạt động lịch. / Attendance records still reference this schedule.');
+  await c.query('DELETE FROM work_schedules WHERE id=$1',[id]);
+  await writeAudit(c,{actorId,entityType:'work_schedules',entityId:id,action:'DELETE',oldValue:old,newValue:null});
+  return {id};
  });}
  async findAssignments(employeeId){
   const row=(await this.pool.query(`SELECT e.id AS employee_id,e.work_schedule_id,s.shift_type,s.name,s.start_time,s.end_time,s.break_start,s.break_end,s.working_days,s.status FROM employees e LEFT JOIN work_schedules s ON s.id=e.work_schedule_id WHERE e.id=$1`,[employeeId])).rows[0];

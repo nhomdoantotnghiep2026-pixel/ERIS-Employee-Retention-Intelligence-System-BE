@@ -12,6 +12,25 @@ const SURVEY_COLUMNS = `s.id,s.title,s.description,s.start_date AS "startDate",s
 
 const QUESTION_COLUMNS = `id,survey_id AS "surveyId",question_text AS "questionText",category_id AS "categoryId",question_type AS "questionType",answer_config AS "answerConfig",display_order AS "displayOrder",true AS "isRequired",(COALESCE(answer_config->>'templateCode','')<>'') AS "isSatisfactionCore"`
 
+
+const INVITABLE = `e.employment_status='ACTIVE'
+ AND e.hire_date <= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Ho_Chi_Minh')::date
+ AND EXISTS(SELECT 1 FROM users u JOIN role role ON role.id=u.role_id
+   WHERE u.employee_id=e.id AND u.status='ACTIVE' AND role.name='EMPLOYEE')
+ AND NOT EXISTS(SELECT 1 FROM users u JOIN role role ON role.id=u.role_id
+   WHERE u.employee_id=e.id AND role.name IN ('HR','ADMIN'))`
+
+function invitationWhere(filters, args) {
+  const conditions = [INVITABLE]
+  for (const [key, column] of [["departmentId", "department_id"], ["positionId", "position_id"], ["employmentType", "employment_type"]])
+    if (filters[key] !== undefined) { args.push(filters[key]); conditions.push(`e.${column}=$${args.length}`) }
+  if (filters.search) {
+    args.push('%' + filters.search.replace(/[\\%_]/g, '\\$&') + '%')
+    conditions.push(`(e.employee_code ILIKE $${args.length} OR e.full_name ILIKE $${args.length} OR e.email ILIKE $${args.length})`)
+  }
+  return conditions.join(' AND ')
+}
+
 class SurveysRepository {
   constructor(databasePool) {
     this.databasePool = databasePool
@@ -71,7 +90,7 @@ class SurveysRepository {
   async findAll(employeeId = null) {
     return (
       await this.databasePool.query(
-        `SELECT ${SURVEY_COLUMNS},(SELECT count(*)::int FROM survey_questions q WHERE q.survey_id=s.id) AS "questionCount",(SELECT count(*)::int FROM survey_responses r WHERE r.survey_id=s.id AND r.submitted_at IS NOT NULL) AS "responseCount" FROM surveys s ${
+        `SELECT ${SURVEY_COLUMNS},(SELECT count(*)::int FROM survey_questions q WHERE q.survey_id=s.id) AS "questionCount",(SELECT count(*)::int FROM survey_responses r WHERE r.survey_id=s.id) AS "invitedCount",(SELECT count(*)::int FROM survey_responses r WHERE r.survey_id=s.id AND r.submitted_at IS NOT NULL) AS "responseCount" FROM surveys s ${
           employeeId === null
             ? ""
             : `WHERE status='ACTIVE' AND start_date<=CURRENT_TIMESTAMP AND end_date>CURRENT_TIMESTAMP AND EXISTS(SELECT 1 FROM survey_questions q WHERE q.survey_id=s.id) AND EXISTS(SELECT 1 FROM survey_responses r WHERE r.survey_id=s.id AND r.employee_id=$1) AND NOT EXISTS(SELECT 1 FROM survey_responses r WHERE r.survey_id=s.id AND r.employee_id=$1 AND r.submitted_at IS NOT NULL)`
@@ -80,6 +99,16 @@ class SurveysRepository {
         employeeId === null ? [] : [employeeId],
       )
     ).rows
+  }
+
+  async findSubmittedSurveys(employeeId) {
+    return (await this.databasePool.query(
+      `SELECT s.id, s.title, s.status, r.submitted_at AS "submittedAt"
+       FROM survey_responses r JOIN surveys s ON s.id=r.survey_id
+       WHERE r.employee_id=$1 AND r.submitted_at IS NOT NULL
+       ORDER BY r.submitted_at DESC, s.id DESC`,
+      [employeeId],
+    )).rows
   }
 
   async create(survey, actorId) {
@@ -193,10 +222,67 @@ class SurveysRepository {
   }
 
   async inviteActiveEmployees(surveyId) {
-    await this.databasePool.query(
-      `INSERT INTO survey_responses(survey_id,employee_id) SELECT $1,e.id FROM employees e WHERE e.employment_status='ACTIVE' AND EXISTS(SELECT 1 FROM users u JOIN role r ON r.id=u.role_id WHERE u.employee_id=e.id AND u.status='ACTIVE' AND r.name='EMPLOYEE') ON CONFLICT(survey_id,employee_id) DO NOTHING`,
+    const employeeIds = await this.findEligibleInvitationIds()
+    await this.insertInvitations(surveyId, employeeIds)
+    return employeeIds.length
+  }
 
+  async findInvitationCandidates(query, surveyId = null) {
+    const args = [], where = invitationWhere(query, args)
+    const total = (await this.databasePool.query(
+      `SELECT count(*)::int AS total FROM employees e WHERE ${where}`, args,
+    )).rows[0].total
+    args.push(surveyId, query.limit, query.offset)
+    const index = args.length - 2
+    const items = (await this.databasePool.query(
+      `SELECT e.id AS "employeeId",e.employee_code AS "employeeCode",e.full_name AS "fullName",e.email,
+        e.department_id AS "departmentId",d.name AS "departmentName",e.position_id AS "positionId",p.name AS "positionName",
+        e.employment_type AS "employmentType",
+        EXISTS(SELECT 1 FROM survey_responses r WHERE r.survey_id=$${index} AND r.employee_id=e.id) AS "isInvited"
+       FROM employees e LEFT JOIN departments d ON d.id=e.department_id LEFT JOIN positions p ON p.id=e.position_id
+       WHERE ${where} ORDER BY e.employee_code,e.id LIMIT $${index + 1} OFFSET $${index + 2}`, args,
+    )).rows
+    return { items, total, limit: query.limit, offset: query.offset }
+  }
+
+  async findEligibleInvitationIds(filters = {}, employeeIds = null) {
+    const args = [], where = invitationWhere(filters, args)
+    const extra = employeeIds === null ? "" : (args.push(employeeIds), ` AND e.id=ANY($${args.length}::int[])`)
+    return (await this.databasePool.query(
+      `SELECT e.id FROM employees e WHERE ${where}${extra} ORDER BY e.id FOR SHARE OF e`, args,
+    )).rows.map(row => row.id)
+  }
+
+  async findInvitations(surveyId) {
+    return (await this.databasePool.query(
+      `SELECT r.id AS "responseId",e.id AS "employeeId",e.employee_code AS "employeeCode",e.full_name AS "fullName",e.email,
+       e.department_id AS "departmentId",d.name AS "departmentName",e.position_id AS "positionId",p.name AS "positionName",
+       e.employment_status AS "employmentStatus",r.submitted_at AS "submittedAt",(${INVITABLE}) AS eligible
+       FROM survey_responses r JOIN employees e ON e.id=r.employee_id
+       LEFT JOIN departments d ON d.id=e.department_id LEFT JOIN positions p ON p.id=e.position_id
+       WHERE r.survey_id=$1 ORDER BY e.employee_code,e.id`, [surveyId],
+    )).rows
+  }
+
+  async hasInvitationAnswers(surveyId) {
+    return (await this.databasePool.query(
+      `SELECT EXISTS(SELECT 1 FROM survey_answers a JOIN survey_responses r ON r.id=a.response_id WHERE r.survey_id=$1) AS found`,
       [surveyId],
+    )).rows[0].found
+  }
+
+  async replaceInvitations(surveyId, employeeIds) {
+    await this.databasePool.query("DELETE FROM survey_responses WHERE survey_id=$1 AND submitted_at IS NULL", [surveyId])
+    await this.insertInvitations(surveyId, employeeIds)
+  }
+
+  async insertInvitations(surveyId, employeeIds) {
+    // All callers hold the survey FOR UPDATE: serialize audience changes without a schema migration.
+    await this.databasePool.query(
+      `INSERT INTO survey_responses(survey_id,employee_id)
+       SELECT $1,x.id FROM unnest($2::int[]) AS x(id)
+       WHERE NOT EXISTS(SELECT 1 FROM survey_responses r WHERE r.survey_id=$1 AND r.employee_id=x.id)`,
+      [surveyId, employeeIds],
     )
   }
 

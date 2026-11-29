@@ -2,7 +2,7 @@ const usersPaths = {
   '/api/users/{id}/status': {
     patch: {
       tags: ['Users'],
-      summary: 'ADMIN cập nhật trạng thái account HR',
+      summary: 'ADMIN khóa/mở khóa tài khoản HR và EMPLOYEE',
       security: [{ bearerAuth: [] }],
       parameters: [{
         name: 'id',
@@ -28,7 +28,7 @@ const usersPaths = {
         200: { description: 'Cập nhật trạng thái thành công.' },
         400: { description: 'ID hoặc status không hợp lệ.' },
         401: { description: 'Thiếu hoặc sai access token.' },
-        403: { description: 'Không phải ADMIN hoặc target không phải HR.' },
+        403: { description: 'Không phải ADMIN ACTIVE hoặc tài khoản đích không phải HR/EMPLOYEE.' },
         404: { description: 'Không tìm thấy user.' }
       }
     }

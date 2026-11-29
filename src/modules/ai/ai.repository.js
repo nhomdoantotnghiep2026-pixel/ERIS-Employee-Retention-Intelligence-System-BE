@@ -57,5 +57,21 @@ class AiRepository extends AiInputRepository {
     if(!rows[0]) throw new AppError(404,'Không tìm thấy kết quả AI service đã lưu.');
     const r=rows[0];return {saved:true,predictionId:r.id,snapshotId:r.snapshotId,createdAt:r.createdAt,...r.metadata,policyAnalysis:(await this.pool.query("SELECT new_value FROM audit_logs WHERE entity_type='AI_POLICY_ANALYSIS' AND entity_id=$1 AND action='CREATE' ORDER BY id DESC LIMIT 1",[resultId])).rows[0]?.new_value??null};
   }
+  async report(actorId, resultId) {
+    const result = await this.result(actorId, resultId);
+    const employeeId = result.preview?.employee?.id;
+    if (!employeeId) throw new AppError(409, 'Kết quả đã lưu thiếu thông tin nhân viên để xuất báo cáo.');
+    const employee = (await this.pool.query(
+      `SELECT e.employee_code AS "employeeCode", e.full_name AS "fullName",
+        d.name AS "departmentName", p.name AS "positionName"
+       FROM employees e LEFT JOIN departments d ON d.id=e.department_id
+       LEFT JOIN positions p ON p.id=e.position_id WHERE e.id=$1`, [employeeId]
+    )).rows[0] || null;
+    const ids = [...new Set((result.policyAnalysis?.recommendations || []).flatMap(item =>
+      (item.evidence || []).filter(e => String(e.source).toUpperCase() === 'SURVEY').map(e => Number(e.survey_id))
+    ))].filter(Number.isSafeInteger);
+    const surveys = ids.length ? (await this.pool.query('SELECT id,title FROM surveys WHERE id=ANY($1::int[])', [ids])).rows : [];
+    return { ...result, reportEmployee: employee, reportSurveys: surveys };
+  }
 }
 module.exports={AiRepository};

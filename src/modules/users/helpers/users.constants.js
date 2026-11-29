@@ -1,6 +1,7 @@
 const USER_ROLE = Object.freeze({
   ADMIN: 'ADMIN',
-  HR: 'HR'
+  HR: 'HR',
+  EMPLOYEE: 'EMPLOYEE'
 });
 
 const UPDATABLE_HR_STATUS = Object.freeze({

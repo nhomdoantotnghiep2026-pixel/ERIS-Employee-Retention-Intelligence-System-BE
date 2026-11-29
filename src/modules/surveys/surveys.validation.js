@@ -46,13 +46,17 @@ function survey(b, patch = false) {
     "questions",
     "startDate",
     "endDate",
+    "audience",
   ]
   object(b, keys)
   if (patch && !Object.keys(b).length) fail("Empty update.")
   const d = {}
   for (const k of keys) {
     if (patch && !Object.hasOwn(b, k)) continue
-    if (k === "questions") {
+    if (k === "audience") {
+      if (patch) fail("Use PUT /:id/invitations to change the draft audience.")
+      if (Object.hasOwn(b, k)) d[k] = validateInvitationInput(b[k])
+    } else if (k === "questions") {
       if (patch) fail("Use the question endpoints to edit saved questions.")
       const items = b[k] ?? []
       if (!Array.isArray(items) || items.length > 200)
@@ -207,7 +211,63 @@ function validateNoQueryParameters(query) {
   if (Object.keys(query).length) fail("Unsupported query parameters.")
 }
 
+
+function invitationFilters(input = {}, paginated = false) {
+  const allowed = ["search", "departmentId", "positionId", "employmentType"]
+  object(input, paginated ? [...allowed, "limit", "offset"] : allowed)
+  const filters = {}
+  if (Object.hasOwn(input, "search")) filters.search = text(input.search, 150)
+  for (const key of ["departmentId", "positionId"])
+    if (Object.hasOwn(input, key)) {
+      if (!["string", "number"].includes(typeof input[key])) fail(`Invalid ${key}.`)
+      filters[key] = id(input[key])
+    }
+  if (Object.hasOwn(input, "employmentType")) {
+    if (!["FULL_TIME", "PART_TIME", "CONTRACT"].includes(input.employmentType))
+      fail("employmentType must be FULL_TIME, PART_TIME or CONTRACT.")
+    filters.employmentType = input.employmentType
+  }
+  if (paginated) {
+    for (const [key, fallback, maximum] of [["limit", 25, 200], ["offset", 0, 1000000]]) {
+      const raw = input[key] ?? fallback
+      if (!/^\d+$/.test(String(raw)) || !Number.isSafeInteger(Number(raw)) ||
+          Number(raw) > maximum || Number(raw) < (key === "limit" ? 1 : 0))
+        fail(`Invalid ${key}.`)
+      filters[key] = Number(raw)
+    }
+  }
+  return filters
+}
+
+function invitationIds(value, required = true) {
+  if (!Array.isArray(value) || value.length > 10000 || (required && !value.length))
+    fail("Choose 1 to 10000 employees.")
+  const ids = value.map(item => {
+    if (!["string", "number"].includes(typeof item)) fail("Invalid employee ID.")
+    return id(item)
+  })
+  if (new Set(ids).size !== ids.length) fail("Duplicate employee IDs.")
+  return ids
+}
+
+function validateInvitationInput(body) {
+  object(body, ["mode", "employeeIds", "filters", "excludedEmployeeIds"])
+  if (body.mode === "SELECTED") {
+    if (Object.hasOwn(body, "filters") || Object.hasOwn(body, "excludedEmployeeIds"))
+      fail("SELECTED accepts only mode and employeeIds.")
+    return { mode: "SELECTED", employeeIds: invitationIds(body.employeeIds) }
+  }
+  if (body.mode === "ALL") {
+    if (Object.hasOwn(body, "employeeIds")) fail("ALL does not accept employeeIds.")
+    return { mode: "ALL", filters: invitationFilters(body.filters ?? {}),
+      excludedEmployeeIds: invitationIds(body.excludedEmployeeIds ?? [], false) }
+  }
+  fail("mode must be SELECTED or ALL.")
+}
+
 module.exports = {
+  validateInvitationInput,
+  validateInvitationQuery: (query) => invitationFilters(query, true),
   validateSurveyId: id,
   validateCreateSurveyInput,
   validateUpdateSurveyInput,

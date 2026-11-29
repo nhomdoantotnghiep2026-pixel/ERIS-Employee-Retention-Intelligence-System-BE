@@ -15,6 +15,10 @@ function createWorkSchedulesRouter({ service, authenticate }) {
       return response.status(200).json({ data });
     } catch (error) { return next(error); }
   });
+  router.delete('/:id', authenticate, async (req,res,next) => {
+    try { res.json({message:'Work schedule deleted successfully.',data:await service.remove(req.auth.userId,req.params.id,req.body)}); }
+    catch(error) { next(error); }
+  });
   router.patch('/:id', authenticate, async (request, response, next) => {
     try {
       const data = await service.update(request.auth.userId, request.params.id, request.body);

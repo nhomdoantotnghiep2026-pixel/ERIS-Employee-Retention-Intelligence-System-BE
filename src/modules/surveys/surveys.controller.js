@@ -1,5 +1,7 @@
 const {
   validateSurveyId,
+  validateInvitationQuery,
+  validateInvitationInput,
   validateCreateSurveyInput,
   validateUpdateSurveyInput,
 
@@ -12,9 +14,13 @@ class SurveysController {
     this.surveysService = surveysService
 
     for (const method of [
+      "listInvitationCandidates",
+      "getInvitations",
+      "updateInvitations",
       "listCategories",
       "listSurveys",
       "listAvailableSurveys",
+      "listMySurveyHistory",
       "createSurvey",
       "getSurvey",
       "updateSurvey",
@@ -34,14 +40,35 @@ class SurveysController {
       this[method] = this[method].bind(this)
   }
 
-  async respond(request, response, next, operation, status = 200) {
+  async respond(request, response, next, operation, status = 200, allowQuery = false) {
     try {
-      validateNoQueryParameters(request.query)
+      if (!allowQuery) validateNoQueryParameters(request.query)
       const data = await operation()
       return response.status(status).json({ data })
     } catch (error) {
       return next(error)
     }
+  }
+
+  listInvitationCandidates(request, response, next) {
+    return this.respond(request, response, next, () => this.surveysService.listInvitationCandidates({
+      actorId: request.auth.userId,
+      surveyId: request.params.id === undefined ? null : validateSurveyId(request.params.id),
+      query: validateInvitationQuery(request.query),
+    }), 200, true)
+  }
+
+  getInvitations(request, response, next) {
+    return this.respond(request, response, next, () => this.surveysService.getInvitations({
+      actorId: request.auth.userId, surveyId: validateSurveyId(request.params.id),
+    }))
+  }
+
+  updateInvitations(request, response, next) {
+    return this.respond(request, response, next, () => this.surveysService.updateInvitations({
+      actorId: request.auth.userId, surveyId: validateSurveyId(request.params.id),
+      audience: validateInvitationInput(request.body),
+    }))
   }
 
   listCategories(request, response, next) {
@@ -59,6 +86,12 @@ class SurveysController {
   listAvailableSurveys(request, response, next) {
     return this.respond(request, response, next, () =>
       this.surveysService.listAvailableSurveys(request.auth.userId),
+    )
+  }
+
+  listMySurveyHistory(request, response, next) {
+    return this.respond(request, response, next, () =>
+      this.surveysService.listMySurveyHistory(request.auth.userId),
     )
   }
 

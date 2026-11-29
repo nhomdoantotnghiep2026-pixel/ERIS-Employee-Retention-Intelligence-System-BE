@@ -14,6 +14,12 @@ class WorkSchedulesService {
     const patch = validateSchedulePatch(input);
     return this.repository.update(id, actorId, existing => prepareScheduleUpdate(existing, false, patch));
   }
+  async remove(actorId, rawId, body) {
+    const actor = await this.repository.findActor(actorId);
+    if (actor?.role !== 'HR' || actor.status !== 'ACTIVE') throw new AppError(403, 'Only active HR users can delete work schedules.');
+    if (body != null && (typeof body !== 'object' || Array.isArray(body) || Object.keys(body).length)) throw new AppError(400, 'DELETE does not accept a request body.');
+    return this.repository.remove(validateScheduleId(rawId), actorId);
+  }
   async setDefault(actorId, rawId, body) {
     const actor = await this.repository.findActor(actorId);
     if (actor?.role !== 'HR' || actor.status !== 'ACTIVE') throw new AppError(403, 'Only active HR users can set the default schedule.');

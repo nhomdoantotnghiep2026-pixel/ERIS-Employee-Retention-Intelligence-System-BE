@@ -8,9 +8,15 @@ function createSurveysRouter({ surveysController, authenticate }) {
     next()
   })
 
+  router.get("/invitation-candidates", surveysController.listInvitationCandidates)
+  router.get("/:id/invitation-candidates", surveysController.listInvitationCandidates)
+  router.get("/:id/invitations", surveysController.getInvitations)
+  router.put("/:id/invitations", surveysController.updateInvitations)
+
   router.get("/categories", surveysController.listCategories)
 
   router.get("/available", surveysController.listAvailableSurveys)
+  router.get("/my-history", surveysController.listMySurveyHistory)
 
   router.get("/", surveysController.listSurveys)
 
