@@ -5,6 +5,62 @@ const { AuthRepository } = require('../src/modules/auth/auth.repository');
 const { validateRegisterHrInput } = require('../src/modules/auth/auth.validation');
 const { recordJobChange } = require('../src/modules/job-histories/helpers/job-histories.transition');
 
+test('HR account creation reuses an active profile and rejects a profile with an existing account', async () => {
+  const profile = { id: 42, employeeCode: 'EMP042', hireDate: '2025-01-01', employment_status: 'ACTIVE' };
+  let existingAccount = false;
+  const client = {
+    async query(sql, args) {
+      if (sql.includes('FOR SHARE OF users')) return { rows: [{ role: 'ADMIN', status: 'ACTIVE' }] };
+      if (sql.includes("name = 'HR'")) return { rows: [{ id: 2 }] };
+      if (sql.includes('FROM employees')) return { rows: [profile] };
+      if (sql.includes('SELECT id FROM users')) {
+        assert.deepEqual(args, ['hr@example.com', profile.id]);
+        return { rows: existingAccount ? [{ id: 5 }] : [] };
+      }
+      if (sql.includes('INSERT INTO users')) {
+        assert.equal(args[4], profile.id);
+        return { rows: [{ id: 5, employeeId: profile.id }] };
+      }
+      assert.match(sql, /^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory_xact_lock)/);
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repository = new AuthRepository({ connect: async () => client });
+  const input = { email: 'hr@example.com', fullName: 'HR', hireDate: '2026-01-01' };
+  const account = await repository.createHrAccount(1, input, 'hash');
+  assert.equal(account.employeeId, profile.id);
+  assert.equal(account.hireDate, profile.hireDate);
+  existingAccount = true;
+  await assert.rejects(repository.createHrAccount(1, input, 'hash'), { statusCode: 409 });
+});
+
+test('new HR profile uses the same SQL type for the inserted code and collision check', async () => {
+  let sequence = 41;
+  const attempts = [];
+  const client = {
+    async query(sql, args) {
+      if (sql.includes('FOR SHARE OF users')) return { rows: [{ role: 'ADMIN', status: 'ACTIVE' }] };
+      if (sql.includes("name = 'HR'")) return { rows: [{ id: 2 }] };
+      if (sql.includes('SELECT nextval')) return { rows: [{ id: ++sequence }] };
+      if (sql.includes('INSERT INTO employees')) {
+        assert.match(sql, /SELECT \$1, \$2::text,/);
+        assert.match(sql, /upper\(employee_code\) = \$2::text/);
+        attempts.push(args[1]);
+        return { rows: attempts.length === 1 ? [] : [{ id: args[0], employeeCode: args[1], hireDate: args[4] }] };
+      }
+      if (sql.includes('INSERT INTO users')) return { rows: [{ id: 12, employeeId: args[4] }] };
+      return { rows: [] };
+    },
+    release() {},
+  };
+  const repository = new AuthRepository({ connect: async () => client });
+  const account = await repository.createHrAccount(1, { email: 'hr@example.com', fullName: 'HR', hireDate: '2026-01-01' }, 'hash');
+  assert.deepEqual(attempts, ['EMP042', 'EMP043']);
+  assert.equal(account.employeeId, 43);
+  assert.equal(account.employeeCode, 'EMP043');
+});
+
 test('ADMIN tạo HR: tài khoản và hồ sơ IN_PROCESS liên kết, mã EMP theo ID', async () => {
   const client = await databasePool.connect();
   try {

@@ -9,12 +9,50 @@ function fixture(){
  const state={holidays:[],leaves:[],attendance:[],overlaps:[],queries:[],writes:[],employee:{id:1,employee_code:'EMP001',full_name:'Employee',hire_date:'2026-11-01',work_schedule_id:1},schedule:{id:1,shift_type:'MID',status:'ACTIVE',start_time:'11:00:00',end_time:'20:00:00',break_start:'15:00:00',break_end:'16:00:00',working_days:[1,2,3,4,5]}};
  const db={query:async(sql,args)=>{state.queries.push({sql,args});if(sql.includes('FROM holidays'))return {rows:state.holidays};if(sql.includes('FROM employee_leave_records'))return {rows:state.leaves};if(sql.includes('FROM attendance'))return {rows:state.attendance};return {rows:[]};}};
  const repo={pool:db,references:async()=>({employees:[state.employee],schedules:[state.schedule]}),transaction:async fn=>fn(db),actor:async()=>({id:7,role_name:'HR'}),overlapping:async()=>state.overlaps,current:async(_db,_id,date)=>state.attendance.find(a=>a.work_date===date&&a.record_status==='ACTIVE')||null,calendarSources:async()=>({holidays:state.holidays,leaves:state.leaves}),lockKey:async()=>{},write:async(_db,row,before,_user,reason)=>{state.writes.push({...row,before,reason});return {id:before?.id||99};}};
+ repo.previewChecks=async(db,rows)=>new Map(await Promise.all(rows.map(async row=>{
+  const current=await repo.current(db,row.employee_id,row.work_date);
+  const overlap=Boolean(row.check_in)&&state.overlaps.some(a=>String(a.id)!==String(current?.id));
+  const leaveConflict=Boolean(row.check_in)&&state.leaves.some(l=>l.employee_id===row.employee_id&&l.start_date<=row.work_date&&l.end_date>=row.work_date);
+  return [row.excel_row,{current,overlap,leaveConflict,holidays:[]}];
+ })));
  const service=new AttendanceImportService(repo,{previewSecret:secret,clock:()=>new Date('2026-11-18T21:00:00+07:00')});
  return {state,repo,db,service};
 }
 const row=(a='2026-11-16 11:00:00',b='2026-11-16 20:00:00',n=2)=>({excel_row:n,employee_code:'EMP001',shift_type:'MID',check_in:R.timestamp(a),check_out:R.timestamp(b)});
+test('a 20-row preview batches database checks into one query',async()=>{
+ const {state,repo,db,service}=fixture();
+ const input=Array.from({length:20},(_,index)=>row(undefined,undefined,index+2));
+ const databaseRepository=new AttendanceImportRepository(db);
+ repo.previewChecks=databaseRepository.previewChecks.bind(databaseRepository);
+ const originalQuery=db.query;
+ db.query=async(sql,args)=>{
+  if(!sql.includes('jsonb_to_recordset')) return originalQuery(sql,args);
+  state.queries.push({sql,args});
+  return {rows:JSON.parse(args[0]).map(({excel_row})=>({import_excel_row:excel_row,id:null}))};
+ };
+ const result=await service.build(db,input);
+ assert.equal(result.length,20);
+ assert.equal(state.queries.filter(q=>q.sql.includes('jsonb_to_recordset')).length,1);
+ assert.equal(state.queries.length,2);
+});
 test('hire date, future timestamps, missing assignment and wrong shift are blocked',async()=>{
  for(const [kind,code] of [['hire','ATT-019'],['future','ATT-018'],['unassigned','ATT-016'],['shift','ATT-017']]){const f=fixture();let input=row();if(kind==='hire')f.state.employee.hire_date='2026-11-17';if(kind==='future')input=row('2026-11-19 11:00:00','2026-11-19 20:00:00');if(kind==='unassigned')f.state.employee.work_schedule_id=null;if(kind==='shift')input.shift_type='DAY';const result=await f.service.build(f.db,[input]);assert(result[0].issues.some(i=>i.code===code));assert.equal(result[0].action,'BLOCKED');}
+});
+test('an active alternate shift calculates only that attendance row and requires acknowledgment',async()=>{
+ const {state,repo,db,service}=fixture();
+ const day={...state.schedule,id:2,shift_type:'DAY',start_time:'09:00:00',end_time:'18:00:00'};
+ repo.references=async()=>({employees:[state.employee],schedules:[state.schedule,day]});
+ const [exception,regular]=await service.build(db,[
+  {...row('2026-11-16 09:00:00','2026-11-16 18:00:00'),shift_type:'DAY'},
+  row('2026-11-17 11:00:00','2026-11-17 20:00:00',3)
+ ]);
+ assert.equal(exception.action,'INSERT');
+ assert.equal(exception.work_schedule_id,2);
+ assert.equal(exception.late_mins,0);
+ assert.equal(exception.working_minutes,480);
+ assert.equal(exception.issues.find(i=>i.code==='ATT-026').severity,'WARNING');
+ assert.equal(regular.work_schedule_id,1);
+ assert.equal(state.employee.work_schedule_id,1);
 });
 test('MID mismatched punches alert HR; overtime starts at 20:00, early arrival never becomes overtime',async()=>{
  const f=fixture(),r=(await f.service.build(f.db,[row('2026-11-16 09:30:00','2026-11-16 17:30:00')]))[0];assert.equal(r.overtime_minutes,0);assert.equal(r.early_mins,150);assert(r.issues.some(i=>i.code==='ATT-024'&&i.message.includes('150')));assert(r.issues.some(i=>i.code==='ATT-020'));assert.equal(r.validation_status,'WARNING');

@@ -36,7 +36,9 @@ class WorkSchedulesService {
     if(actor?.role!=='HR'||actor.status!=='ACTIVE')throw new AppError(403,'Only ACTIVE HR can access this endpoint.');
     throw new AppError(410,'Separate schedule assignment is retired. Include shift_type when importing employee profiles.');
   }
-  async assign(actorId) { return this.retiredAssignment(actorId); }
+  async assign(actorId, rawEmployeeId, input) {
+    return this.repository.assign(validateScheduleId(rawEmployeeId), validateAssignmentInput(input), actorId);
+  }
   async removeAssignment(actorId) { return this.retiredAssignment(actorId); }
   async createIndividual(actorId) { return this.retiredAssignment(actorId); }
   async create(actorId, input) {

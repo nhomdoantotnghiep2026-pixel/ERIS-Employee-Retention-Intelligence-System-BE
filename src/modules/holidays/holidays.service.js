@@ -41,7 +41,10 @@ async function workWarnings(db,employeeId,checkIn,checkOut){
  FROM holidays h JOIN employees e ON e.id=$1 WHERE h.status='ACTIVE'
  AND ($2::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')<(h.end_date+1)::timestamp
  AND ($3::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')>h.start_date::timestamp ORDER BY h.start_date,h.id`,[employeeId,checkIn,checkOut])).rows;
- return rows.map(h=>({code:h.employment_type==='PART_TIME'?'PART_TIME_HOLIDAY_WORK':'HOLIDAY_WORK',message:h.employment_type==='PART_TIME'?`Nhân viên part-time có giờ làm vào ngày lễ: ${h.name}. HR cần xác nhận.`:`Có giờ làm vào ngày lễ: ${h.name}. HR cần xác nhận.`,severity:'WARNING',requires_resolution:false,holiday_id:h.id,holiday_name:h.name}));
+ return holidayWorkWarnings(rows,rows[0]?.employment_type);
+}
+function holidayWorkWarnings(rows,employmentType){
+ return rows.map(h=>({code:employmentType==='PART_TIME'?'PART_TIME_HOLIDAY_WORK':'HOLIDAY_WORK',message:employmentType==='PART_TIME'?`Nhân viên part-time có giờ làm vào ngày lễ: ${h.name}. HR cần xác nhận.`:`Có giờ làm vào ngày lễ: ${h.name}. HR cần xác nhận.`,severity:'WARNING',requires_resolution:false,holiday_id:h.id,holiday_name:h.name}));
 }
 async function leaveCalendar(db,employeeId,start,end){
  const {rows}=await db.query(`WITH dates AS (SELECT d::date AS day FROM generate_series($2::date,$3::date,INTERVAL '1 day') d)
@@ -129,4 +132,4 @@ function createHolidayRouter({pool,authenticate,service=new HolidayService(pool)
  router.delete('/:id',run(req=>{if(req.body&&Object.keys(req.body).length)fail('DELETE không nhận body.');return service.remove(req.auth.userId,req.params.id);}));
  router.use((e,_req,res,next)=>{if(e instanceof multer.MulterError)return res.status(e.code==='LIMIT_FILE_SIZE'?413:400).json({message:'File không hợp lệ: '+e.code});if(e instanceof AppError)return res.status(e.statusCode).json({message:e.message,...(e.details?{details:e.details}:{})});next(e);});return router;
 }
-module.exports={HolidayService,createHolidayRouter,input,parse,columns,workingWarnings,workWarnings,leaveCalendar,calendarLock,todayVN,holidayId};
+module.exports={HolidayService,createHolidayRouter,input,parse,columns,workingWarnings,workWarnings,holidayWorkWarnings,leaveCalendar,calendarLock,todayVN,holidayId};

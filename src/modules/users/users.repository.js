@@ -21,6 +21,29 @@ class UsersRepository {
        ) account ORDER BY account.id ASC`);
     return rows.map(row => row.data);
   }
+  async listAccountPage({page, limit, search, roleId, status}) {
+    const offset = (page - 1) * limit;
+    const {rows: [result]} = await this.databasePool.query(`
+      WITH matched AS (
+        SELECT u.id FROM users u
+        WHERE ($1::text = '' OR strpos(lower(concat(u.email, ' ', u.full_name)), lower($1::text)) > 0)
+          AND ($2::integer IS NULL OR u.role_id = $2::integer)
+          AND ($3::text IS NULL OR u.status::text = $3::text)
+      ), account_page AS (
+        SELECT u.id, u.email, u.full_name AS "fullName",
+          jsonb_build_object('id', r.id, 'name', r.name) AS role,
+          u.status, u.employee_id AS "employeeId", u.created_at AS "createdAt", u.updated_at AS "updatedAt"
+        FROM (SELECT id FROM matched ORDER BY id LIMIT $4 OFFSET $5) m
+        JOIN users u ON u.id=m.id LEFT JOIN role r ON r.id=u.role_id
+      )
+      SELECT COALESCE((SELECT jsonb_agg(account_page ORDER BY id) FROM account_page), '[]'::jsonb) AS data,
+        (SELECT count(*)::int FROM matched) AS total,
+        count(*) FILTER (WHERE r.name='HR')::int AS hr,
+        count(*) FILTER (WHERE r.name='EMPLOYEE')::int AS employee
+      FROM users u LEFT JOIN role r ON r.id=u.role_id`, [search, roleId, status, limit, offset]);
+    return {data: result.data, pagination: {page, limit, total: result.total, hasMore: offset + limit < result.total},
+      roleCounts: {hr: result.hr, employee: result.employee}};
+  }
   async findAccountById(userId) {
     const { rows } = await this.databasePool.query(
       `SELECT to_jsonb(account) AS data FROM (

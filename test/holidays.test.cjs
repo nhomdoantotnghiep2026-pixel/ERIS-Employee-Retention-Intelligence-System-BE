@@ -18,7 +18,7 @@ test('TEMP PostgreSQL: HR API, preview/confirm/idempotency, calendar and part-ti
  CREATE TEMP TABLE work_schedules(id int PRIMARY KEY,working_days int[],status text,shift_type text,start_time time,end_time time,break_start time,break_end time,attendance_policy jsonb);
  INSERT INTO work_schedules VALUES(1,ARRAY[1,2,3,4,5],'ACTIVE','DAY','08:00','17:00','12:00','13:00','{}');
  INSERT INTO employees VALUES(10,'PT010','Part Time','PART_TIME',1),(11,'FT011','Full Time','FULL_TIME',1),(12,'NO012','No Schedule','PART_TIME',NULL);
- CREATE TEMP TABLE attendance(id int PRIMARY KEY,employee_id int,work_date date,check_in timestamp,check_out timestamp,working_minutes int,record_status text);
+ CREATE TEMP TABLE attendance(id int PRIMARY KEY,employee_id int,work_date date,check_in timestamp,check_out timestamp,working_minutes int,record_status text,created_at timestamp,updated_at timestamp);
  INSERT INTO attendance VALUES(1,10,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'ACTIVE'),(2,11,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'ACTIVE'),(3,10,'2026-11-17','2026-11-17 22:00','2026-11-18 06:00',480,'ACTIVE'),(4,10,'2026-11-18','2026-11-18 08:00','2026-11-18 17:00',480,'CANCEL');
  ALTER TABLE attendance ADD COLUMN attendance_status text;
  CREATE TEMP TABLE employee_leave_records(id int,employee_id int,start_date date,end_date date,record_status text);
@@ -45,7 +45,10 @@ test('TEMP PostgreSQL: HR API, preview/confirm/idempotency, calendar and part-ti
  // Existing import preview renders warnings and uses the normal warning acknowledgment flow.
  const {AttendanceImportService}=require('../src/modules/attendance/services/attendance-import.service');
  const refs={employees:(await c.query('SELECT * FROM employees')).rows,schedules:(await c.query('SELECT * FROM work_schedules')).rows};
- const attendance=new AttendanceImportService({references:async()=>refs,current:async()=>null,overlapping:async()=>[]},
+ const {AttendanceImportRepository}=require('../src/modules/attendance/repositories/attendance-import.repository');
+ const attendanceRepo=new AttendanceImportRepository(p);
+ attendanceRepo.references=async()=>refs;
+ const attendance=new AttendanceImportService(attendanceRepo,
    {clock:()=>new Date('2026-11-19T12:00:00+07:00')});
  const rows=await attendance.build(db,[{excel_row:2,employee_code:'PT010',shift_type:'DAY',check_in:'2026-11-18T08:00:00+07:00',check_out:'2026-11-18T17:00:00+07:00'}]);assert.equal(rows[0].validation_status,'WARNING');assert(rows[0].issues.some(i=>i.code==='PART_TIME_HOLIDAY_WORK'));assert.equal(rows[0].working_minutes,480);
  const express=require('express'),app=express();app.use(express.json());app.use('/api/holidays',createHolidayRouter({pool,service,authenticate:(req,res,next)=>{if(!req.headers.authorization)return res.sendStatus(401);req.auth={userId:Number(req.headers.authorization)};next();}}));

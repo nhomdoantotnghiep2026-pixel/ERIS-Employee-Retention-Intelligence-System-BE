@@ -10,7 +10,7 @@ test('Leave Records database business rules on session-local TEMP tables',async(
  CREATE TEMP TABLE employees(id int primary key,employee_code text,hire_date date,work_schedule_id int,full_name text,employment_type text DEFAULT 'FULL_TIME');
  CREATE TEMP TABLE leave_types(id int primary key,code text,name text,description text);
  CREATE TEMP TABLE employee_leave_records(id serial primary key,employee_id int,leave_type_id int,start_date date,end_date date,reason text,record_status text DEFAULT 'ACTIVE',recorded_by int,cancellation_reason text,cancelled_by int,created_at timestamptz DEFAULT CURRENT_TIMESTAMP,updated_at timestamptz DEFAULT CURRENT_TIMESTAMP);
- CREATE TEMP TABLE attendance(id serial primary key,employee_id int,work_date date,check_in timestamp,check_out timestamp,working_minutes int,overtime_minutes int,attendance_status text,record_status text DEFAULT 'ACTIVE');
+ CREATE TEMP TABLE attendance(id serial primary key,employee_id int,work_date date,check_in timestamp,check_out timestamp,working_minutes int,overtime_minutes int,attendance_status text,record_status text DEFAULT 'ACTIVE',created_at timestamp,updated_at timestamp);
  CREATE TEMP TABLE holidays(id int,name text,start_date date,end_date date,status text);
  CREATE TEMP TABLE work_schedules(id int,status text,working_days int[]);
  INSERT INTO role VALUES(1,'HR'),(2,'EMPLOYEE');INSERT INTO users VALUES(1,9,1,'ACTIVE','Test HR'),(2,10,2,'ACTIVE','Test Employee');

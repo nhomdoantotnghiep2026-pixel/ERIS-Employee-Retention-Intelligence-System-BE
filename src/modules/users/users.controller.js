@@ -1,4 +1,4 @@
-const { validateUpdateUserStatusInput, validateUserId, validateAccountId } = require('./users.validation');
+const { validateUpdateUserStatusInput, validateUserId, validateAccountId, validateListUsersQuery } = require('./users.validation');
 
 class UsersController {
   constructor(usersService) {
@@ -10,8 +10,10 @@ class UsersController {
 
   async listUsers(request, response, next) {
     try {
-      const data = await this.usersService.listUsers(request.auth.userId);
-      return response.status(200).json({ data });
+      const paginated = ['page', 'limit', 'roleId', 'status', 'search'].some(key => Object.hasOwn(request.query, key));
+      const query = paginated ? validateListUsersQuery(request.query) : undefined;
+      const result = await this.usersService.listUsers(request.auth.userId, query);
+      return response.status(200).json(paginated ? result : {data: result});
     } catch (error) { return next(error); }
   }
 

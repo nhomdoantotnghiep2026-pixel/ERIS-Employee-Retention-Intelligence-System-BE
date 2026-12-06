@@ -28,4 +28,14 @@ function validateAccountId(value) {
   return Number(value);
 }
 
-module.exports = { validateAccountId, validateUserId, validateUpdateUserStatusInput };
+function validateListUsersQuery(query) {
+  const {page = '1', limit = '10', roleId, status, search = ''} = query;
+  if ([page, limit, roleId].some(value => value !== undefined && (typeof value !== 'string' || !/^[1-9]\d{0,9}$/.test(value) || Number(value) > 2147483647)) ||
+    Number(limit) > 1000 || typeof search !== 'string' || search.length > 254 ||
+    (status !== undefined && !['ACTIVE', 'INACTIVE', 'IN_PROCESS'].includes(status))) {
+    throw new AppError(400, 'Invalid account directory filters or pagination.');
+  }
+  return {page: Number(page), limit: Number(limit), roleId: roleId === undefined ? null : Number(roleId), status: status ?? null, search: search.trim()};
+}
+
+module.exports = { validateAccountId, validateUserId, validateUpdateUserStatusInput, validateListUsersQuery };

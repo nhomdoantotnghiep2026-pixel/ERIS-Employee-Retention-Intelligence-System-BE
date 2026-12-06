@@ -66,6 +66,7 @@ test('attendance import matches legacy and new shift codes without case distinct
  const {AttendanceImportService}=require('../src/modules/attendance/services/attendance-import.service');
  const db={query:async()=>({rows:[]})};
  const repo={references:async()=>({employees:[{id:1,employee_code:'EMP001',full_name:'Employee',hire_date:'2020-01-01',work_schedule_id:1}],schedules:[{id:1,shift_type:'mid',status:'ACTIVE',start_time:'11:00:00',end_time:'20:00:00',break_start:'15:00:00',break_end:'16:00:00',working_days:[1,2,3,4,5],attendance_policy:{}}]}),current:async()=>null,overlapping:async()=>[]};
+ repo.previewChecks=async(_db,rows)=>new Map(rows.map(row=>[row.excel_row,{current:null,holidays:[]}]));
  const service=new AttendanceImportService(repo,{clock:()=>new Date('2026-11-19T21:00:00+07:00')});
  for(const shift_type of ['MID','mid','MiD',' MID ']){const [r]=await service.build(db,[{excel_row:2,employee_code:'EMP001',shift_type,check_in:'2026-11-16T11:00:00+07:00',check_out:'2026-11-16T20:00:00+07:00'}]);assert.equal(r.action,'INSERT');assert(!r.issues.some(i=>i.severity==='ERROR'));}
 });

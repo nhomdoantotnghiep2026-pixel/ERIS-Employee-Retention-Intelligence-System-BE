@@ -1,6 +1,26 @@
 ﻿const test=require('node:test'),assert=require('node:assert/strict');
 const {UsersService}=require('../src/modules/users/users.service');
 const {UsersRepository}=require('../src/modules/users/users.repository');
+const {validateListUsersQuery}=require('../src/modules/users/users.validation');
+
+test('paginated account directory loads one page and both role counts for an active admin',async()=>{
+ const data=[{id:20,email:'hr@example.com'}];
+ const queries=[];
+ const repo=new UsersRepository({async query(sql,args){
+  queries.push({sql,args});
+  if(sql.includes('WHERE u.id=$1 LIMIT 1')) return {rows:[{id:1,role:'ADMIN',status:'ACTIVE'}]};
+  return {rows:[{data,total:11,hr:24,employee:40}]};
+ }});
+ const service=new UsersService({usersRepository:repo});
+ const filters=validateListUsersQuery({page:'2',limit:'5',search:' HR% ',roleId:'2',status:'ACTIVE'});
+ assert.deepEqual(await service.listUsers(1,filters),{
+  data,pagination:{page:2,limit:5,total:11,hasMore:true},roleCounts:{hr:24,employee:40}
+ });
+ assert.equal(queries.length,2);
+ assert.deepEqual(queries[1].args,['HR%',2,'ACTIVE',5,5]);
+ assert.match(queries[1].sql,/LIMIT \$4 OFFSET \$5/);
+ assert.throws(()=>validateListUsersQuery({limit:'1001'}),{statusCode:400});
+});
 function fixture({role='EMPLOYEE',status='ACTIVE',profile='ACTIVE',actor=true,auditFails=false}={}){
  let current=status,committed=false;const audits=[];
  const client={release(){},async query(sql,params){

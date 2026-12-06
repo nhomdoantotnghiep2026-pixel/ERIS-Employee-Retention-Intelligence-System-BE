@@ -20,4 +20,4 @@ const workSchedulesPaths={
 module.exports={workSchedulesPaths};
 
 const retiredAssignment={description:'Schedule assignment is collected in employee profile import, not managed separately.',responses:{410:{description:'Retired. Import employee profiles with shift_type.'}}};
-for(const [path,method] of [['/api/work-schedules/individual','post'],['/api/employees/{id}/work-schedule','put'],['/api/employees/{id}/schedule-assignments','post'],['/api/employees/{id}/schedule-assignments/{assignmentId}','delete']])Object.assign(workSchedulesPaths[path][method],retiredAssignment,{summary:'Retired separate schedule assignment'});
+for(const [path,method] of [['/api/work-schedules/individual','post'],['/api/employees/{id}/schedule-assignments/{assignmentId}','delete']])Object.assign(workSchedulesPaths[path][method],retiredAssignment,{summary:'Retired separate schedule assignment'});

@@ -25,12 +25,45 @@ class AttendanceImportRepository {
     return u;
   }
   async references(db) {
-    const employees = (await db.query('SELECT id,employee_code,full_name,hire_date::text,work_schedule_id,employment_status FROM employees')).rows;
+    const employees = (await db.query('SELECT id,employee_code,full_name,hire_date::text,work_schedule_id,employment_status,employment_type FROM employees')).rows;
     const schedules = (await db.query('SELECT * FROM work_schedules WHERE shift_type IS NOT NULL ORDER BY id')).rows;
     return { employees, schedules };
   }
   async current(db, employeeId, workDate, lock = false) {
     return (await db.query(`SELECT ${projection} FROM attendance a WHERE employee_id=$1 AND work_date=$2::date AND record_status='ACTIVE' ${lock ? 'FOR UPDATE' : ''}`, [employeeId, workDate])).rows[0] || null;
+  }
+  async previewChecks(db, rows) {
+    const input = rows.map(({excel_row, employee_id, work_date, check_in, check_out}) => ({excel_row, employee_id, work_date, check_in, check_out}));
+    const {rows: results} = await db.query(`
+      WITH source AS (
+        SELECT excel_row, employee_id, work_date,
+          check_in AT TIME ZONE 'Asia/Ho_Chi_Minh' AS check_in,
+          check_out AT TIME ZONE 'Asia/Ho_Chi_Minh' AS check_out
+        FROM jsonb_to_recordset($1::jsonb) AS r(excel_row int, employee_id int, work_date date,
+          check_in timestamptz, check_out timestamptz)
+      )
+      SELECT s.excel_row AS import_excel_row, existing.*,
+        EXISTS (SELECT 1 FROM employee_leave_records l WHERE s.check_in IS NOT NULL
+          AND l.employee_id=s.employee_id AND l.record_status='ACTIVE'
+          AND s.work_date BETWEEN l.start_date AND l.end_date) AS import_leave_conflict,
+        EXISTS (SELECT 1 FROM attendance a WHERE a.employee_id=s.employee_id AND a.record_status='ACTIVE'
+          AND a.check_in<s.check_out AND a.check_out>s.check_in AND a.id IS DISTINCT FROM existing.id) AS import_overlap,
+        holiday.matches AS import_holidays
+      FROM source s LEFT JOIN LATERAL (
+        SELECT ${projection} FROM attendance a WHERE a.employee_id=s.employee_id
+          AND a.work_date=s.work_date AND a.record_status='ACTIVE' LIMIT 1
+      ) existing ON true
+      LEFT JOIN LATERAL (
+        SELECT jsonb_agg(jsonb_build_object('id', h.id, 'name', h.name) ORDER BY h.start_date,h.id) AS matches
+        FROM holidays h WHERE h.status='ACTIVE' AND s.check_in<(h.end_date+1)::timestamp
+          AND s.check_out>h.start_date::timestamp
+      ) holiday ON true`, [JSON.stringify(input)]);
+    return new Map(results.map(({import_excel_row, import_leave_conflict, import_overlap, import_holidays, ...current}) => [import_excel_row, {
+      current: current.id == null ? null : current,
+      leaveConflict: import_leave_conflict,
+      overlap: import_overlap,
+      holidays: import_holidays ?? [],
+    }]));
   }
   async calendarSources(db, from, to, employeeIds) {
     const [holidays, leaves] = await Promise.all([
@@ -89,11 +122,6 @@ class AttendanceImportRepository {
   }
   async audit(db, actorId, action, before, after, reason = null) {
     await writeAudit(db, { actorId, entityType: 'attendance', entityId: after.id, action, oldValue: before, newValue: { ...after, audit_reason: reason } });
-  }
-  async overlapping(db, employeeId, checkIn, checkOut) {
-    return (await db.query(`SELECT id,work_date::text FROM attendance WHERE employee_id=$1 AND record_status='ACTIVE'
-      AND check_in < ($3::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')
-      AND check_out > ($2::timestamptz AT TIME ZONE 'Asia/Ho_Chi_Minh')`, [employeeId, checkIn, checkOut])).rows;
   }
   async write(db, row, before, actorId, reason = null) {
     if (before) fail('ATTENDANCE_CONFLICT', 'Cancel the existing ACTIVE attendance first.', 409);

@@ -8,6 +8,10 @@ function fixture(){
  const state={stored:null,writes:0,holiday:false,queries:[],employee:{id:1,employee_code:'EMP001',full_name:'Test Employee',hire_date:'2026-01-01',work_schedule_id:1},schedule:{id:1,shift_type:'DAY',start_time:'08:00:00',end_time:'17:00:00',break_start:'12:00:00',break_end:'13:00:00',working_days:[1,2,3,4,5],status:'ACTIVE',attendance_policy:{}}};
  const db={async query(sql){state.queries.push(sql);assert(!/attendance_import_batches|source_batch_id|attendance_audit_logs|CREATE TEMP|ALTER TABLE/.test(sql),'no persistence of import metadata or schema changes');return {rows:sql.includes('FROM holidays')&&state.holiday?[{id:1,name:'Company holiday',start_date:'2026-11-16',end_date:'2026-11-16',employment_type:'PART_TIME'}]:[]};}};
  const repo={pool:db,actor:async(_db,id)=>{if(![1,2].includes(id))throw new AppError(403,'Only HR');return {id,role_name:'HR'};},references:async()=>({employees:[state.employee],schedules:[state.schedule]}),transaction:async work=>work(db),current:async()=>state.stored,overlapping:async()=>[],lockKey:async()=>{},write:async(_db,row)=>{state.writes++;state.stored={...row,id:99,version:1,record_status:'ACTIVE',check_in:row.check_in,check_out:row.check_out,work_schedule_id:row.work_schedule_id,schedule_snapshot:row.schedule_snapshot,calculation_version:'excel-v1'};return {id:99};}};
+ state.employee.employment_type='PART_TIME';
+ repo.previewChecks=async(_db,rows)=>new Map(rows.map(row=>[row.excel_row,{
+  current:state.stored,holidays:state.holiday&&row.check_in?[{id:1,name:'Company holiday'}]:[]
+ }]));
  return {state,repo,service:new AttendanceImportService(repo,{previewSecret:secret,clock:()=>new Date('2026-11-19T12:00:00+07:00')})};
 }
 test('attendance detail reads shift data only for HR or the record owner', async () => {

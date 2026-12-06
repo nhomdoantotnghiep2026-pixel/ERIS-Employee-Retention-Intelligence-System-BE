@@ -49,10 +49,21 @@ const readErrors = {
 };
 usersPaths['/api/users'] = { get: {
   tags: ['Users'], summary: 'Admin xem tất cả tài khoản', security: [{ bearerAuth: [] }],
-  description: 'Chỉ ADMIN ACTIVE. Trả toàn bộ tài khoản ADMIN, HR, EMPLOYEE, gồm mọi trạng thái, sắp xếp ID tăng dần. Không có bộ lọc hoặc phân trang. Không trả password_hash, OTP hoặc token.',
+  description: 'Chỉ ADMIN ACTIVE. Khi gửi tham số lọc hoặc phân trang, trả trang tài khoản theo ID tăng dần, pagination và tổng số tài khoản HR/EMPLOYEE trong roleCounts. Yêu cầu không có tham số trả danh sách đầy đủ theo hợp đồng cũ.',
+  parameters: [
+    {name: 'page', in: 'query', schema: {type: 'integer', minimum: 1, default: 1}},
+    {name: 'limit', in: 'query', schema: {type: 'integer', minimum: 1, maximum: 1000, default: 10}},
+    {name: 'roleId', in: 'query', schema: {type: 'integer', minimum: 1}},
+    {name: 'status', in: 'query', schema: {type: 'string', enum: ['ACTIVE', 'INACTIVE', 'IN_PROCESS']}},
+    {name: 'search', in: 'query', schema: {type: 'string', maxLength: 254}}
+  ],
   responses: { ...readErrors,
     200: { description: 'data là mảng thông tin tài khoản.', content: { 'application/json': { schema: {
-      type: 'object', properties: { data: { type: 'array', items: accountSchema } }
+      type: 'object', properties: {
+        data: {type: 'array', items: accountSchema},
+        pagination: {type: 'object', properties: {page: {type: 'integer'}, limit: {type: 'integer'}, total: {type: 'integer'}, hasMore: {type: 'boolean'}}},
+        roleCounts: {type: 'object', properties: {hr: {type: 'integer'}, employee: {type: 'integer'}}}
+      }
     } } } } }
 } };
 usersPaths['/api/users/{id}'] = { get: {

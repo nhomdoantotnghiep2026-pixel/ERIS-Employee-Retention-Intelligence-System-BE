@@ -57,6 +57,20 @@ class WorkSchedulesRepository {
   const row=(await this.pool.query(`SELECT e.id AS employee_id,e.work_schedule_id,s.shift_type,s.name,s.start_time,s.end_time,s.break_start,s.break_end,s.working_days,s.status FROM employees e LEFT JOIN work_schedules s ON s.id=e.work_schedule_id WHERE e.id=$1`,[employeeId])).rows[0];
   if(!row)throw new AppError(404,'Employee not found.');return row.work_schedule_id==null?[]:[row];
  }
+ async assign(employeeId, {work_schedule_id: scheduleId}, actorId) {
+  return transaction(this.pool, async client => {
+   await this.requireHr(client, actorId);
+   const {rows: [employee]} = await client.query('SELECT work_schedule_id FROM employees WHERE id=$1 FOR UPDATE', [employeeId]);
+   if (!employee) throw new AppError(404, 'Employee not found.');
+   const {rows: [schedule]} = await client.query(`SELECT ${columns} FROM work_schedules WHERE id=$1 FOR SHARE`, [scheduleId]);
+   if (!schedule || schedule.status !== 'ACTIVE') throw new AppError(409, 'Select an active work schedule.');
+   if (employee.work_schedule_id !== scheduleId) {
+    await client.query('UPDATE employees SET work_schedule_id=$2, updated_at=CURRENT_TIMESTAMP WHERE id=$1', [employeeId, scheduleId]);
+    await recordChange(client, actorId, 'employees', employeeId, 'UPDATE', employee, {work_schedule_id: scheduleId});
+   }
+   return {employee_id: employeeId, work_schedule_id: scheduleId, ...schedule};
+  });
+ }
  async checkBreakSchema(c,s){
   if(s.break_start==null&&s.break_end==null){
    const result=(await c.query("SELECT bool_or(attnotnull) AS requires_break FROM pg_attribute WHERE attrelid=to_regclass('work_schedules') AND attname IN ('break_start','break_end') AND NOT attisdropped")).rows[0];

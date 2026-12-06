@@ -17,19 +17,34 @@ class AuthRepository {
       const { rows: roles } = await client.query("SELECT id FROM role WHERE name = 'HR'");
       if (roles.length !== 1) throw new AppError(503, 'HR role is not configured.');
       if (input.roleId !== undefined && input.roleId !== roles[0].id) throw new AppError(400, 'roleId must identify HR; ADMIN and EMPLOYEE accounts cannot be created here.');
-      await client.query('SELECT pg_advisory_xact_lock(hashtext(lower($1)))', [input.email]);
-      const { rows: checks } = await client.query(
-        `SELECT EXISTS (SELECT 1 FROM users WHERE lower(email) = lower($1)
-                        UNION ALL SELECT 1 FROM employees WHERE lower(email) = lower($1)) AS exists`, [input.email]);
-      if (checks[0].exists) throw new AppError(409, 'Email is already in use.');
       const { rows: profiles } = await client.query(
-        `WITH next_employee_id AS (SELECT nextval(pg_get_serial_sequence('employees', 'id')) AS id)
-         INSERT INTO employees (id, employee_code, full_name, email, hire_date, employment_status)
-         SELECT id, 'EMP' || LPAD(id::text, 3, '0'), $1, $2, $3::date, 'IN_PROCESS'
-         FROM next_employee_id
-         RETURNING id, employee_code AS "employeeCode"`,
-        [input.fullName, input.email, input.hireDate]);
-      const profile = profiles[0];
+        `SELECT id, employee_code AS "employeeCode", hire_date::text AS "hireDate", employment_status
+         FROM employees WHERE lower(btrim(email)) = lower($1) ORDER BY id FOR UPDATE`, [input.email]);
+      await client.query('SELECT pg_advisory_xact_lock(hashtext(lower($1)))', [input.email]);
+      let profile = profiles[0];
+      const { rows: accounts } = await client.query(
+        'SELECT id FROM users WHERE lower(btrim(email)) = lower($1) OR employee_id = $2', [input.email, profile?.id ?? null]);
+      if (accounts.length) throw new AppError(409, 'An account already uses this profile or email.');
+      if (profiles.length > 1 || (profile && profile.employment_status !== 'ACTIVE')) {
+        throw new AppError(409, 'Email matches an ambiguous or inactive employee profile.');
+      }
+      if (!profile) {
+        await client.query("SELECT pg_advisory_xact_lock(hashtextextended('employees.code-allocation', 0))");
+        const { rows: concurrentProfiles } = await client.query(
+          'SELECT id FROM employees WHERE lower(btrim(email)) = lower($1)', [input.email]);
+        if (concurrentProfiles.length) throw new AppError(409, 'Employee profile was just created. Retry HR account creation.');
+        while (!profile) {
+          const { rows: [next] } = await client.query("SELECT nextval(pg_get_serial_sequence('employees', 'id')) AS id");
+          const code = 'EMP' + String(next.id).padStart(3, '0');
+          const { rows } = await client.query(
+            `INSERT INTO employees (id, employee_code, full_name, email, hire_date, employment_status)
+             SELECT $1, $2::text, $3, $4, $5::date, 'IN_PROCESS'
+             WHERE NOT EXISTS (SELECT 1 FROM employees WHERE upper(employee_code) = $2::text OR id = $1)
+             RETURNING id, employee_code AS "employeeCode", hire_date::text AS "hireDate"`,
+            [next.id, code, input.fullName, input.email, input.hireDate]);
+          profile = rows[0];
+        }
+      }
       const { rows } = await client.query(
         `INSERT INTO users (email, password, full_name, role_id, status, employee_id)
          VALUES ($1, $2, $3, $4, 'IN_PROCESS', $5)
@@ -37,10 +52,10 @@ class AuthRepository {
                    employee_id AS "employeeId", created_at AS "createdAt"`,
         [input.email, passwordHash, input.fullName, roles[0].id, profile.id]);
       await client.query('COMMIT');
-      return { ...rows[0], role: 'HR', employeeCode: profile.employeeCode, hireDate: input.hireDate };
+      return { ...rows[0], role: 'HR', employeeCode: profile.employeeCode, hireDate: profile.hireDate };
     } catch (error) {
       await client.query('ROLLBACK');
-      if (error.code === '23505') throw new AppError(409, 'Email is already in use.');
+      if (error.code === '23505') throw new AppError(409, 'Account or employee profile conflicts with an existing record.');
       throw error;
     } finally { client.release(); }
   }

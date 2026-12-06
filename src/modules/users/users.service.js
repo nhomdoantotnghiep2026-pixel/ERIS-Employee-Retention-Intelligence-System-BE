@@ -13,10 +13,10 @@ class UsersService {
     return actor;
   }
 
-  async listUsers(actorId) {
+  async listUsers(actorId, query) {
     const actor = await this.readActor(actorId);
     if (actor.role !== USER_ROLE.ADMIN) throw new AppError(403, 'Chỉ ADMIN được xem danh sách tài khoản.');
-    return this.usersRepository.listAccounts();
+    return query ? this.usersRepository.listAccountPage(query) : this.usersRepository.listAccounts();
   }
 
   async getUser({ actorId, userId }) {

@@ -1,7 +1,7 @@
 const { readSummary, readRecords, readLogs, cancelRecord } = require('../repositories/attendance-read.repository');
 const {shiftTypeKey}=require('../../../common/validation/shift-type');
-const {workWarnings,calendarLock}=require('../../holidays/holidays.service');
-const { assertNoLeave, lockEmployee } = require('../../leave-records/leave-records.repository');
+const {workWarnings,holidayWorkWarnings,calendarLock}=require('../../holidays/holidays.service');
+const { lockEmployee } = require('../../leave-records/leave-records.repository');
 const jwt=require('jsonwebtoken');
 const { createHash } = require('node:crypto');
 const R = require('../helpers/attendance-import.rules');
@@ -25,9 +25,21 @@ class AttendanceImportService {
       [...new Set(emptyRows.map(row=>employees.get(row.employee_code)?.id).filter(Boolean))]) : {holidays:[],leaves:[]};
     for(const source of input) {
       const row={...source,issues:[...(source.parse_issues||[])],action:'BLOCKED',validation_status:'VALID'}, choice=choices[source.excel_row]||{};
-      const employee=employees.get(row.employee_code), schedule=refs.schedules.find(s=>s.id===employee?.work_schedule_id);
+      const employee=employees.get(row.employee_code);
+      const assigned=refs.schedules.find(s=>s.id===employee?.work_schedule_id);
+      let schedule=assigned;
+      const fileShift=shiftTypeKey(row.shift_type);
+      const differs=assigned && shiftTypeKey(assigned.shift_type)!==fileShift;
+      if(differs && fileShift && row.check_in && row.check_out) {
+        const matches=refs.schedules.filter(s=>shiftTypeKey(s.shift_type)===fileShift);
+        if(matches.length===1 && matches[0].status==='ACTIVE') {
+          schedule=matches[0];
+          row.assigned_shift_type=assigned.shift_type;
+          row.issues.push(issue('ATT-026',`Confirm attendance using ${schedule.shift_type} instead of the regular shift ${assigned.shift_type} for this work date.`, 'WARNING'));
+        }
+      }
       if(employee&&!schedule) row.issues.push(issue('ATT-016','Employee profile has no valid work schedule reference. Import the profile with a valid shift_type first.'));
-      if(schedule&&shiftTypeKey(schedule.shift_type)!==shiftTypeKey(row.shift_type)) row.issues.push(issue('ATT-017','File shift_type does not match the employee assigned schedule.'));
+      if(schedule&&shiftTypeKey(schedule.shift_type)!==fileShift) row.issues.push(issue('ATT-017','File shift must match the employee schedule or identify an active shift for a row with both punches.'));
       if(!employee) row.issues.push(issue('ATT-003','Employee code does not exist.'));
       if(schedule && schedule.status!=='ACTIVE') row.issues.push(issue('ATT-004','Shift type does not identify an active schedule.'));
       if(employee) { row.employee_id=employee.id; row.full_name=employee.full_name; if(row.employee_name && row.employee_name.normalize('NFC')!==employee.full_name.normalize('NFC'))row.issues.push(issue('ATT-009','Employee name differs from the employee profile.','WARNING')); }
@@ -70,17 +82,25 @@ class AttendanceImportService {
             if(row.early_mins>0)row.issues.push(issue('ATT-024',`Check-out is ${row.early_mins} minutes before the assigned shift end.`,'WARNING'));
             if(row.outside_shift_minutes>row.overtime_minutes)row.issues.push(issue('ATT-020','Early arrival outside the shift is not counted as overtime.','WARNING'));
             if(!(schedule.working_days||[]).includes(new Date(row.work_date+'T00:00:00Z').getUTCDay()||7))row.issues.push(issue('ATT-011','Attendance is outside the schedule working days.','WARNING'));
-            row.issues.push(...await workWarnings(db,employee.id,row.check_in,row.check_out));
-            await assertNoLeave(db,employee.id,row.work_date);
-            const current=await this.repo.current(db,employee.id,row.work_date);
-            row.previous=current;
-            const overlaps=await this.repo.overlapping(db,employee.id,row.check_in,row.check_out);
-            if(overlaps.some(a=>String(a.id)!==String(current?.id)))row.issues.push(issue('ATT-021','Time interval overlaps another active attendance record.'));
           }
         }catch(e){ if(!e.code)throw e;row.issues.push(issue(e.code,e.message)); }
       }
-      if(row.attendance_status&&!row.issues.some(i=>i.severity==='ERROR')) {
-        const current=Object.hasOwn(row,'previous')?row.previous:await this.repo.current(db,row.employee_id,row.work_date);
+      rows.push(row);
+    }
+    const checkable=rows.filter(row=>row.attendance_status&&!row.issues.some(i=>i.severity==='ERROR'));
+    const checks=checkable.length ? await this.repo.previewChecks(db,checkable) : new Map();
+    for(const row of rows) {
+      const check=checks.get(row.excel_row);
+      if(check && row.check_in) {
+        row.issues.push(...holidayWorkWarnings(check.holidays,employees.get(row.employee_code).employment_type));
+        if(check.leaveConflict) row.issues.push(issue('LEAVE_CONFLICT','Attendance overlaps active Leave Records.'));
+        else {
+          row.previous=check.current;
+          if(check.overlap) row.issues.push(issue('ATT-021','Time interval overlaps another active attendance record.'));
+        }
+      }
+      if(check&&!row.issues.some(i=>i.severity==='ERROR')) {
+        const current=check.current;
         row.existing=existingToken(current);row.previous=current;
         row.action=!current?'INSERT':same(row,current)?'SKIP':'CONFLICT';
         if(row.action==='CONFLICT')row.issues.push(issue('ATT-012','Cancel the existing ACTIVE attendance before importing a replacement.'));
@@ -90,8 +110,7 @@ class AttendanceImportService {
       }
       if(row.issues.some(i=>i.severity==='ERROR')) { row.validation_status='ERROR';if(row.action!=='CONFLICT')row.action='BLOCKED'; }
       else if(row.attendance_status) row.validation_status=row.issues.some(i=>i.severity==='WARNING')?'WARNING':row.action==='SKIP'?'DUPLICATE':'VALID';
-      if(choice.exclude) {row.excluded=true;row.action='SKIP';}
-      rows.push(row);
+      if(choices[row.excel_row]?.exclude) {row.excluded=true;row.action='SKIP';}
     }
     const groups=new Map();
     for(const row of rows.filter(r=>r.attendance_status&&!r.excluded&&r.validation_status!=='ERROR')) { const key=`${row.employee_id}:${row.work_date}`;if(!groups.has(key))groups.set(key,[]);groups.get(key).push(row); }
